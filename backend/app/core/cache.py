@@ -20,7 +20,7 @@ from app.core.redis_client import counter_names, get_redis, incr_counter
 
 logger = structlog.get_logger()
 
-KEY_PREFIX = "tl:verdict:v1:"
+KEY_PREFIX = "tl:verdict:v2:"
 _PUNCT = str.maketrans("", "", string.punctuation)
 
 

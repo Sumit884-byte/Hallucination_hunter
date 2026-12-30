@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import AliasChoices, BaseModel, Field
 from typing import List, Optional, Dict, Any
 from datetime import datetime
 from enum import Enum
@@ -68,6 +68,8 @@ class SourceInputType(str, Enum):
     SCREENSHOT = "screenshot"
     DOCUMENT = "document"
     DEMO = "demo"
+    EXTENSION = "extension"
+    WEB = "web"
 
 
 # ── Request Schemas ───────────────────────────────────────────
@@ -95,7 +97,7 @@ class CorrectClaimRequest(BaseModel):
     evidence_snippets: List[Dict[str, Any]]
 
 class VerifiedAnswerRequest(BaseModel):
-    original_text: str
+    original_text: str = Field(..., min_length=10, max_length=50000)
     session_id: Optional[str] = None
     mode: VerificationMode = VerificationMode.STANDARD
 
@@ -132,18 +134,20 @@ class SourceResponse(BaseModel):
     quality_score: Optional[int] = None
     quality_reasons: List[str] = []
 
-    class Config:
-        from_attributes = True
+    model_config = {"from_attributes": True}
 
 class EvidenceResponse(BaseModel):
     id: str
     snippet: str
+    # Word-for-word quotation found in the source by code, not by the model.
+    quote: Optional[str] = None
+    stance: Optional[str] = None
+    copy_of: Optional[str] = None
     relevance_score: Optional[float] = None
     supports_claim: Optional[bool] = None
     source: SourceResponse
 
-    class Config:
-        from_attributes = True
+    model_config = {"from_attributes": True}
 
 class ClaimResponse(BaseModel):
     id: str
@@ -158,9 +162,10 @@ class ClaimResponse(BaseModel):
     correction: Optional[str] = None
     correction_evidence: Optional[str] = None
     evidence: List[EvidenceResponse] = []
+    contradictions: List[str] = []
+    independent_sources: Optional[int] = None
 
-    class Config:
-        from_attributes = True
+    model_config = {"from_attributes": True}
 
 class VerificationResponse(BaseModel):
     verification_id: str
@@ -172,16 +177,16 @@ class VerificationResponse(BaseModel):
     unverifiable: int = 0
     claims: List[ClaimResponse] = []
     verified_answer: Optional[str] = None
+    skipped_claims: int = 0
     processing_time_ms: Optional[int] = None
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = {"from_attributes": True}
 
 class ExtractedClaim(BaseModel):
     id: str
     text: str
-    claim_type: ClaimType
+    claim_type: ClaimType = Field(validation_alias=AliasChoices("claim_type", "type"))
     importance: Importance
     entities: Dict[str, List[str]] = {}
 
@@ -192,7 +197,7 @@ class ExtractClaimsResponse(BaseModel):
 class AgentVerifyResponse(BaseModel):
     """Simplified response for external AI agents"""
     safe: bool
-    trust_score: int
+    trust_score: Optional[int] = None  # None = nothing could be judged
     total_claims: int
     verified: int
     false: int

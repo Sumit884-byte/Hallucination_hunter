@@ -4,7 +4,8 @@ Shared Redis client singleton (Phase 2: cache + metrics + cost counters).
 One lazy client for the whole backend; `set_redis` overrides it in tests.
 Connection errors are handled by callers (fail-open), never here.
 """
-from typing import Optional
+import time
+from typing import Any, Dict, Optional, Tuple
 import structlog
 from app.core.config import settings
 
@@ -13,9 +14,63 @@ logger = structlog.get_logger()
 _client = None
 
 
+class MemoryStore:
+    """The few Redis commands this app uses, for a single process."""
+
+    MAX_KEYS = 5000
+
+    def __init__(self):
+        self._data: Dict[str, Tuple[Any, Optional[float]]] = {}
+
+    def _read(self, key):
+        value, expires = self._data.get(key, (None, None))
+        if expires is not None and expires <= time.time():
+            self._data.pop(key, None)
+            return None, None
+        return value, expires
+
+    def _write(self, key, value, expires):
+        if key not in self._data and len(self._data) >= self.MAX_KEYS:
+            now = time.time()
+            for k in [k for k, (_, e) in self._data.items() if e is not None and e <= now]:
+                del self._data[k]
+            while len(self._data) >= self.MAX_KEYS:
+                self._data.pop(next(iter(self._data)))
+        self._data[key] = (value, expires)
+
+    async def get(self, key):
+        return self._read(key)[0]
+
+    async def setex(self, key, ttl, value):
+        self._write(key, value, time.time() + ttl)
+
+    async def incrby(self, key, amount=1):
+        value, expires = self._read(key)
+        self._write(key, (value or 0) + amount, expires)
+        return self._data[key][0]
+
+    async def incr(self, key):
+        return await self.incrby(key, 1)
+
+    incrbyfloat = incrby
+
+    async def expire(self, key, ttl):
+        value, _ = self._read(key)
+        if value is not None:
+            self._write(key, value, time.time() + ttl)
+
+    async def ttl(self, key):
+        value, expires = self._read(key)
+        if value is None:
+            return -2
+        return -1 if expires is None else max(0, int(expires - time.time()))
+
+
 def get_redis():
     """Lazy Redis client singleton."""
     global _client
+    if _client is None and not settings.REDIS_URL:
+        _client = MemoryStore()
     if _client is None:
         import redis.asyncio as aioredis
         _client = aioredis.from_url(

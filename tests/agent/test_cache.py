@@ -78,7 +78,7 @@ class TestNormalisation:
         assert len(claim_hash(a)) == 64
 
     def test_cache_key_namespaced(self):
-        assert cache_key_for("x").startswith("tl:verdict:v1:")
+        assert cache_key_for("x").startswith("tl:verdict:v2:")
 
 
 class TestCacheRoundTrip:

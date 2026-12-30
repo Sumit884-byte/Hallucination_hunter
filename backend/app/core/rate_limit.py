@@ -21,15 +21,21 @@ logger = structlog.get_logger()
 
 
 def identity_for(request: Request) -> str:
-    """Stable rate-limit identity without storing raw keys in Redis key names."""
-    raw = request.headers.get(API_KEY_HEADER)
-    if not raw:
+    """Stable rate-limit identity without storing raw keys in Redis key names.
+
+    Keys only count when they are actually checked. Otherwise a caller could
+    dodge the limit by sending a new made-up key with every request.
+    """
+    raw = request.headers.get(API_KEY_HEADER) if settings.REQUIRE_API_KEY else None
+    if not raw and settings.REQUIRE_API_KEY:
         auth = request.headers.get("Authorization", "")
         if auth.lower().startswith("bearer "):
             raw = auth[7:].strip()
     if raw:
         return "key:" + sha256(raw.encode()).hexdigest()[:16]
     client = request.client.host if request.client else "unknown"
+    if settings.TRUST_PROXY_HEADERS:
+        client = request.headers.get("x-real-ip") or client
     return f"ip:{client}"
 
 
@@ -56,7 +62,10 @@ async def check_rate_limit(identity: str) -> None:
 
 
 # Paths subject to rate limiting (health/keys/docs stay unlimited).
-LIMITED_PREFIXES = ("/api/v1/verify", "/api/v1/claims", "/api/v1/agent/verify")
+LIMITED_PREFIXES = (
+    "/api/v1/verify", "/api/v1/verified-answer", "/api/v1/claims", "/api/v1/agent/verify",
+    "/api/v1/evidence", "/api/v1/quotes", "/api/v1/ocr", "/api/v1/upload", "/api/v1/keys", "/mcp",
+)
 
 
 async def rate_limit_middleware(request: Request, call_next):

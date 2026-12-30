@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TruthLayer: check the quote, then the claim</title>
+<meta name="description" content="Check whether a source really contains a quotation, and whether evidence supports what an AI told you.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23162a3f'/%3E%3Cpath d='M6 19h20v6H6z' fill='%23ffd84d'/%3E%3Cpath d='M8 8h16v3h-6.500v12h-3V11H8z' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the checker</a>
+<header>
+  <span class="brand">TruthLayer</span>
+  <nav aria-label="Links"><a href="#connect">Use it in your AI app</a><a href="https://github.com/Sumit884-byte/Hallucination_hunter">Source code</a></nav>
+</header>
+<main id="main">
+  <h1>Did the source <mark>really say that?</mark></h1>
+  <p class="lead">AI answers often link to a real page that never said the words. Paste the quote and the link, and see the actual passage.</p>
+
+  <div class="tabs" role="tablist" aria-label="What to check">
+    <button role="tab" id="tab-quote" aria-controls="panel-quote" aria-selected="true">Check a quote</button>
+    <button role="tab" id="tab-answer" aria-controls="panel-answer" aria-selected="false" tabindex="-1">Check an AI answer</button>
+  </div>
+
+  <section id="panel-quote" role="tabpanel" aria-labelledby="tab-quote">
+    <form id="quote-form" novalidate>
+      <label for="quote">The quote</label>
+      <textarea id="quote" rows="3" maxlength="4000" placeholder="Paste the exact words"></textarea>
+      <div id="url-field"><label for="url">Where it is said to come from</label>
+      <input id="url" type="url" inputmode="url" maxlength="2000" placeholder="https://" autocomplete="off"></div>
+      <div id="source-field" hidden><label for="source">Source text</label>
+      <textarea id="source" rows="7" maxlength="400000" placeholder="Paste the original text"></textarea></div>
+      <button type="button" class="link" id="swap" aria-pressed="false">Paste the source text instead</button>
+      <div class="actions"><button class="go" type="submit">Check the quote</button>
+      <button type="button" class="link" id="quote-example">Try a misquoted example</button></div>
+      <p class="note">No AI is used here. The words are matched against the source by code.</p>
+    </form>
+  </section>
+
+  <section id="panel-answer" role="tabpanel" aria-labelledby="tab-answer" hidden>
+    <form id="answer-form" novalidate>
+      <label for="answer">The AI answer</label>
+      <textarea id="answer" rows="8" maxlength="20000" placeholder="Paste what the AI told you"></textarea>
+      <div id="key-field">
+        <label for="key">Your Gemini API key</label>
+        <input id="key" type="password" autocomplete="off" spellcheck="false" maxlength="300" aria-describedby="key-note">
+        <p class="note" id="key-note">Needed to judge claims. It is sent with each check, is not saved on the server, and is forgotten when you close this tab. <a href="https://aistudio.google.com/apikey" rel="noreferrer">Get a key</a></p>
+      </div>
+      <div class="actions"><button class="go" type="submit">Judge the claims</button>
+      <button type="button" class="second" id="evidence-only">Find evidence without AI</button>
+      <button type="button" class="link" id="answer-example">Try an example</button></div>
+    </form>
+  </section>
+
+  <div id="status" role="status" aria-live="polite"></div>
+  <section id="results" aria-label="Results" tabindex="-1"></section>
+</main>
+
+<section class="how" aria-labelledby="how-title">
+  <h2 id="how-title">What a verdict means here</h2>
+  <p>For AI answers, the model must copy the sentence it relied on. Code then looks for that sentence in the source. If it is not there, the verdict is thrown out and the claim is marked “Not enough evidence”.</p>
+  <p>That stops invented evidence. It does not make the judgement perfect: the model can still misread a real passage, and a source can be wrong. Read the passage before you rely on it.</p>
+</section>
+
+<section class="how" id="connect" aria-labelledby="connect-title">
+  <h2 id="connect-title">Use it in your AI app</h2>
+  <p>Add this address as a remote MCP server in Claude, Cursor or another MCP app. It offers <code>check_quote</code> and <code>verify_text</code>.</p>
+  <div class="copy"><code id="mcp-url"></code><button type="button" class="second" id="copy">Copy address</button></div>
+  <p>Building your own tool? See the <a href="/docs">API reference</a>.</p>
+</section>
+<script src="/app.js" defer></script>
+</body>
+</html>

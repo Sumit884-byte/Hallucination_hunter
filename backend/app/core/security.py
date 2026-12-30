@@ -83,6 +83,9 @@ async def require_api_key(
     if not settings.REQUIRE_API_KEY:
         return None
 
+    if db is None:
+        raise HTTPException(status_code=503, detail="API keys need a database.")
+
     key = _extract_key(request)
     if not key:
         raise HTTPException(

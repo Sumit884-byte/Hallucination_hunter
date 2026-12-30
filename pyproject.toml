@@ -1,7 +1,28 @@
 [project]
 name = "hallucination-hunter"
-version = "1.0.0"
+version = "2.0.0"
 requires-python = ">=3.11"
+# What the hosted app needs. backend/requirements.txt adds OCR and test tools.
+dependencies = [
+  "fastapi==0.115.0",
+  "uvicorn==0.30.6",
+  "pydantic==2.9.2",
+  "pydantic-settings>=2.7,<3",
+  "sqlalchemy[asyncio]==2.0.36",
+  "asyncpg>=0.30,<0.31",
+  "redis==5.1.1",
+  "python-jose[cryptography]==3.3.0",
+  "passlib==1.7.4",
+  "python-multipart==0.0.12",
+  "httpx==0.27.2",
+  "pypdf>=5.1,<7",
+  "python-docx==1.1.2",
+  "tenacity==9.0.0",
+  "structlog==24.4.0",
+]
+
+[tool.vercel]
+entrypoint = "index:app"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -25,15 +25,12 @@ class CorrectionGenerator:
         Generate a correction for a false claim.
 
         Args:
-            claim: Claim dict (must have verdict=FALSE)
+            claim: The claim that was judged FALSE
             evidence_sources: Sources containing contradicting evidence
 
         Returns:
             Dict with correction, explanation, evidence_basis, or None if no correction possible
         """
-        if claim.get("verdict") != "FALSE":
-            return None
-
         if not evidence_sources:
             return None
 
@@ -41,7 +38,7 @@ class CorrectionGenerator:
         evidence_text = "\n".join([
             f"SOURCE: {s.get('title', 'Unknown')}\n"
             f"URL: {s.get('url', '')}\n"
-            f"CONTENT: {s.get('content', '')[:500]}"
+            f"CONTENT: {s.get('quote') or s.get('content', '')[:700]}"
             for s in evidence_sources[:3]
         ])
 
@@ -57,7 +54,7 @@ class CorrectionGenerator:
                 temperature=0.1,
             )
 
-            correction = result.get("correction", "").strip()
+            correction = str(result.get("correction") or "").strip()
             if not correction:
                 return None
 

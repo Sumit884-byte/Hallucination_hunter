@@ -11,6 +11,7 @@ from tenacity import (
     stop_after_attempt,
     wait_exponential,
 )
+from app.core.caller_keys import search_key
 from app.core.config import settings
 from app.core.cost import record_search
 
@@ -35,11 +36,10 @@ class TavilyClient:
     """
 
     def __init__(self):
-        self.api_key = settings.TAVILY_API_KEY
         self.timeout = settings.SEARCH_TIMEOUT_SECONDS
 
     def _check_configured(self):
-        if not self.api_key or self.api_key == "your_tavily_api_key_here":
+        if not search_key():
             raise ValueError(
                 "TAVILY_API_KEY is not configured. "
                 "Get a free key at https://tavily.com and set it in your .env file."
@@ -56,7 +56,7 @@ class TavilyClient:
         query: str,
         max_results: int = 5,
         search_depth: str = "advanced",
-        include_answer: bool = True,
+        include_answer: bool = False,
         include_domains: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """
@@ -75,12 +75,11 @@ class TavilyClient:
         self._check_configured()
 
         payload = {
-            "api_key": self.api_key,
             "query": query,
             "max_results": min(max_results, 10),
             "search_depth": search_depth,
             "include_answer": include_answer,
-            "include_raw_content": False,
+            "include_raw_content": "text",
             "include_images": False,
         }
         if include_domains:
@@ -88,7 +87,10 @@ class TavilyClient:
 
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             try:
-                response = await client.post(TAVILY_API_URL, json=payload)
+                response = await client.post(
+                    TAVILY_API_URL, json=payload,
+                    headers={"Authorization": f"Bearer {search_key()}"},
+                )
                 response.raise_for_status()
                 data = response.json()
 
@@ -97,7 +99,7 @@ class TavilyClient:
                     results.append({
                         "url": r.get("url", ""),
                         "title": r.get("title", ""),
-                        "content": r.get("content", ""),
+                        "content": r.get("raw_content") or r.get("content", ""),
                         "score": r.get("score", 0.0),
                         "published_date": r.get("published_date"),
                     })
@@ -112,7 +114,7 @@ class TavilyClient:
             except httpx.HTTPStatusError as e:
                 logger.error("tavily_http_error", status=e.response.status_code, query=query)
                 if e.response.status_code == 401:
-                    raise ValueError("Invalid TAVILY_API_KEY. Check your .env file.")
+                    raise ValueError("The search provider rejected this key.")
                 raise
 
             except httpx.TimeoutException:
@@ -127,14 +129,19 @@ class TavilyClient:
         self,
         queries: List[str],
         max_results_per_query: int = 3,
+        search_depth: str = "basic",
     ) -> List[Dict[str, Any]]:
         """Run multiple queries concurrently and merge results."""
         tasks = [
-            self.search(q, max_results=max_results_per_query)
+            self.search(q, max_results=max_results_per_query, search_depth=search_depth)
             for q in queries[:3]  # Limit to 3 queries max
         ]
         record_search(len(tasks))
         results_list = await asyncio.gather(*tasks, return_exceptions=True)
+
+        # An outage is not the same as "no evidence exists".
+        if results_list and all(isinstance(r, Exception) for r in results_list):
+            raise results_list[0]
 
         merged = []
         seen_urls = set()

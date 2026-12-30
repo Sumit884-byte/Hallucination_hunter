@@ -102,9 +102,10 @@ class TestTrustScoreCalculator:
         result = self.calc.calculate(claims)
         assert result["trust_score"] < 30
 
-    def test_empty_claims_returns_100(self):
-        result = self.calc.calculate([])
-        assert result["trust_score"] == 100
+    def test_nothing_judged_has_no_score(self):
+        assert self.calc.calculate([])["trust_score"] is None
+        unknown = [{"verdict": "UNVERIFIABLE", "confidence": 0, "importance": "high", "severity": "LOW"}]
+        assert self.calc.calculate(unknown)["trust_score"] is None
 
     def test_critical_false_hurts_more_than_low(self):
         claims_low = [

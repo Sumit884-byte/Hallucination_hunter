@@ -1,0 +1,22 @@
+[
+ {"claim":"The Eiffel Tower was completed in 1889.","label":"VERIFIED"},
+ {"claim":"The Eiffel Tower was completed in 1899.","label":"FALSE"},
+ {"claim":"India became independent from British rule in 1947.","label":"VERIFIED"},
+ {"claim":"The capital of Australia is Sydney.","label":"FALSE"},
+ {"claim":"Marie Curie won Nobel Prizes in both Physics and Chemistry.","label":"VERIFIED"},
+ {"claim":"Marie Curie won the Nobel Prize in Literature.","label":"FALSE"},
+ {"claim":"Mount Everest is the highest mountain above sea level.","label":"VERIFIED"},
+ {"claim":"The Great Wall of China is located in Japan.","label":"FALSE"},
+ {"claim":"Python was created by Guido van Rossum.","label":"VERIFIED"},
+ {"claim":"Python was created by James Gosling.","label":"FALSE"},
+ {"claim":"The Titanic sank in April 1912.","label":"VERIFIED"},
+ {"claim":"The Titanic sank in April 1915.","label":"FALSE"},
+ {"claim":"Neptune is the farthest known planet from the Sun in the Solar System.","label":"VERIFIED"},
+ {"claim":"Jupiter is the smallest planet in the Solar System.","label":"FALSE"},
+ {"claim":"C. V. Raman won the Nobel Prize in Physics in 1930.","label":"VERIFIED"},
+ {"claim":"C. V. Raman won the Nobel Prize in Physics in 1950.","label":"FALSE"},
+ {"claim":"The Constitution of India came into effect on 26 January 1950.","label":"VERIFIED"},
+ {"claim":"The Brihadisvara Temple in Thanjavur was built by the Mughal emperor Akbar.","label":"FALSE"},
+ {"claim":"The author's neighbour bought a blue bicycle last Tuesday.","label":"UNVERIFIABLE"},
+ {"claim":"The village tea shop on Zyxwell Lane sold 412 cups on 3 March 2019.","label":"UNVERIFIABLE"}
+]

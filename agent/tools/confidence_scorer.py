@@ -10,7 +10,10 @@ logger = structlog.get_logger()
 
 class ConfidenceScorer:
     """
-    Computes a calibrated confidence score for each claim verdict.
+    Estimates how strong the evidence for a verdict is.
+
+    This is a rule-based estimate, NOT a calibrated probability: 80 does not
+    mean "right 80% of the time". Run evals/ to measure real accuracy.
     Takes into account: source quality, agreement, count, relevance, recency.
     """
 
@@ -61,6 +64,10 @@ class ConfidenceScorer:
             final = min(base_confidence, 40)
         else:
             final = base_confidence + quality_boost + count_boost + agreement_penalty
+
+            # One publisher is never enough for high confidence.
+            if verification_result.get("independent_sources") == 1:
+                final = min(final, 75)
 
         return max(0, min(100, final))
 

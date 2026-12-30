@@ -5,7 +5,7 @@ Flow (Phase 1, Week 2): each extension install calls this once, stores the
 returned key locally, and sends it as `X-API-Key` (or Bearer token) on every
 verification request. Only the SHA-256 hash is stored server-side.
 """
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 import structlog
 from datetime import datetime, timezone
@@ -26,6 +26,8 @@ async def issue_key(
     db: AsyncSession = Depends(get_db),
 ):
     """Issue a new per-install API key. The plaintext key is returned once."""
+    if db is None:
+        raise HTTPException(503, "This server runs without a database, so it does not issue keys.")
     key = generate_api_key()
     record = ApiKey(
         id=uuid.uuid4(),

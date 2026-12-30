@@ -77,3 +77,6 @@ desktop.ini
 logs/
 tmp/
 temp/
+
+# ---------- Vercel ----------
+.vercel

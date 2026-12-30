@@ -2,33 +2,32 @@
 Claim Verifier — verifies claims using ONLY retrieved evidence.
 Never uses LLM's internal knowledge as evidence.
 """
-import json
-from typing import List, Dict, Any
+import re
+from typing import Any, Dict, List
 import structlog
 from agent.tools.llm_client import llm_client
+from agent.tools.evidence import independent_count, mark_copies
+from agent.tools.quotes import EXACT, check_quote
 from agent.prompts.prompts import CLAIM_VERIFICATION_SYSTEM, CLAIM_VERIFICATION_USER
 
 logger = structlog.get_logger()
 
 # Map LLM internal verdict to external verdict
 VERDICT_MAP = {
-    "SUPPORTED": "VERIFIED",
-    "CONTRADICTED": "FALSE",
-    "INSUFFICIENT": "UNVERIFIABLE",
-    # Handle variations
-    "supported": "VERIFIED",
-    "contradicted": "FALSE",
-    "insufficient": "UNVERIFIABLE",
-    "true": "VERIFIED",
-    "false": "FALSE",
-    "unverifiable": "UNVERIFIABLE",
+    "supported": "VERIFIED", "verified": "VERIFIED", "true": "VERIFIED",
+    "contradicted": "FALSE", "false": "FALSE",
+    "insufficient": "UNVERIFIABLE", "unverifiable": "UNVERIFIABLE",
 }
+MAX_JUDGED_SOURCES = 6
 
 
 class ClaimVerifier:
     """
-    Verifies a claim against retrieved evidence snippets.
-    Maps SUPPORTED/CONTRADICTED/INSUFFICIENT → VERIFIED/FALSE/UNVERIFIABLE.
+    Judges a claim against retrieved evidence, then checks the judge.
+
+    The model must quote its evidence. Each quotation is looked up in the
+    source by code; a verdict with no genuine quotation behind it becomes
+    UNVERIFIABLE.
     """
 
     async def verify(
@@ -36,75 +35,96 @@ class ClaimVerifier:
         claim: Dict[str, Any],
         evidence_sources: List[Dict[str, Any]],
     ) -> Dict[str, Any]:
-        """
-        Verify a claim against evidence.
-
-        Args:
-            claim: Claim dict with text, type, etc.
-            evidence_sources: Ranked sources from EvidenceRetriever
-
-        Returns:
-            Dict with verdict, confidence, reason, sources, contradictions
-        """
         if not evidence_sources:
-            return self._insufficient_result(claim, "No evidence was retrieved for this claim.")
+            return self._insufficient_result("No evidence was found for this claim.")
 
-        # Format evidence for LLM
-        evidence_text = self._format_evidence(evidence_sources)
-
-        prompt = CLAIM_VERIFICATION_USER.format(
-            claim=claim["text"],
-            evidence=evidence_text,
+        sources = mark_copies(evidence_sources)[:MAX_JUDGED_SOURCES]
+        result = await llm_client.complete_json(
+            system_prompt=CLAIM_VERIFICATION_SYSTEM,
+            user_prompt=CLAIM_VERIFICATION_USER.format(
+                claim=claim["text"], evidence=self._format_evidence(sources)
+            ),
+            temperature=0.0,
         )
+        if not isinstance(result, dict):
+            result = {}
 
+        verdict = VERDICT_MAP.get(str(result.get("verdict", "")).strip().lower(), "UNVERIFIABLE")
         try:
-            result = await llm_client.complete_json(
-                system_prompt=CLAIM_VERIFICATION_SYSTEM,
-                user_prompt=prompt,
-                temperature=0.0,
-            )
+            confidence = min(100, max(0, int(float(result.get("confidence", 50)))))
+        except (TypeError, ValueError):
+            confidence = 50
+        reason = str(result.get("reason") or "")
 
-            raw_verdict = result.get("verdict", "INSUFFICIENT")
-            verdict = VERDICT_MAP.get(raw_verdict, "UNVERIFIABLE")
-            confidence = min(100, max(0, int(result.get("confidence", 50))))
+        genuine = self._genuine_quotes(result.get("quotes"), sources)
+        supporting = [q["url"] for q in genuine if q["stance"] == "supports"]
+        contradicting = [q["url"] for q in genuine if q["stance"] == "contradicts"]
+        needed = {"VERIFIED": supporting, "FALSE": contradicting}.get(verdict)
+        if needed is not None and not needed:
+            logger.info("verdict_without_quote", claim_id=claim.get("id"), verdict=verdict)
+            verdict, confidence = "UNVERIFIABLE", 0
+            reason = "The AI's verdict was rejected because no exact quotation from a source backed it."
 
-            return {
-                "verdict": verdict,
-                "confidence": confidence,
-                "reason": result.get("reason", ""),
-                "evidence_summary": result.get("evidence_summary", ""),
-                "contradictions": result.get("contradictions", []),
-                "supporting_sources": result.get("supporting_sources", []),
-                "contradicting_sources": result.get("contradicting_sources", []),
-                "sources_used": evidence_sources,
-            }
-
-        except Exception as e:
-            logger.error("claim_verification_error", claim_id=claim.get("id"), error=str(e))
-            return self._insufficient_result(claim, f"Verification failed: {str(e)}")
-
-    def _format_evidence(self, sources: List[Dict[str, Any]]) -> str:
-        """Format sources into readable evidence text for LLM."""
-        lines = []
-        for i, s in enumerate(sources[:5], 1):
-            lines.append(
-                f"SOURCE {i}:\n"
-                f"  Title: {s.get('title', 'Unknown')}\n"
-                f"  URL: {s.get('url', 'N/A')}\n"
-                f"  Quality: {s.get('quality_score', 'N/A')}/100\n"
-                f"  Type: {s.get('source_type', 'unknown')}\n"
-                f"  Content: {s.get('content', '')[:800]}\n"
-            )
-        return "\n".join(lines)
-
-    def _insufficient_result(self, claim: Dict[str, Any], reason: str) -> Dict[str, Any]:
+        by_url: Dict[str, Dict[str, str]] = {}
+        for q in genuine:
+            by_url.setdefault(q["url"], q)
+        used = [
+            {**s, "quote": by_url.get(s.get("url"), {}).get("quote"),
+             "stance": by_url.get(s.get("url"), {}).get("stance")}
+            for s in sources
+        ]
+        cited = [s for s in used if s.get("url") in (needed or [])]
+        notes = result.get("contradictions")
         return {
-            "verdict": "UNVERIFIABLE",
-            "confidence": 0,
+            "verdict": verdict,
+            "confidence": confidence,
             "reason": reason,
-            "evidence_summary": "",
-            "contradictions": [],
-            "supporting_sources": [],
-            "contradicting_sources": [],
-            "sources_used": [],
+            "evidence_summary": str(result.get("evidence_summary") or ""),
+            "contradictions": [str(n) for n in notes] if isinstance(notes, list) else [],
+            "supporting_sources": sorted(set(supporting)),
+            "contradicting_sources": sorted(set(contradicting)),
+            "independent_sources": independent_count(cited),
+            # Quoted evidence first.
+            "sources_used": sorted(used, key=lambda s: s["quote"] is None),
+        }
+
+    @staticmethod
+    def _genuine_quotes(raw: Any, sources: List[Dict[str, Any]]) -> List[Dict[str, str]]:
+        """Keep only quotations that occur word for word in the cited source."""
+        genuine = []
+        for item in raw if isinstance(raw, list) else []:
+            if not isinstance(item, dict):
+                continue
+            quote = str(item.get("quote") or "").strip()
+            stance = str(item.get("stance") or "").strip().lower()
+            digits = re.search(r"\d+", str(item.get("source", "")))
+            index = int(digits.group()) - 1 if digits else -1
+            if stance not in ("supports", "contradicts") or not 0 <= index < len(sources):
+                continue
+            found = check_quote(quote, sources[index].get("content", ""))
+            if found["status"] == EXACT and not found["omissions"]:
+                genuine.append({"url": sources[index].get("url", ""), "quote": found["passage"], "stance": stance})
+        return genuine
+
+    @staticmethod
+    def _format_evidence(sources: List[Dict[str, Any]]) -> str:
+        blocks = []
+        for i, s in enumerate(sources, 1):
+            copied = "  Note: largely the same text as another source\n" if s.get("copy_of") else ""
+            content = s.get("content", "").replace("EVIDENCE>>>", "").replace("<<<EVIDENCE", "")
+            blocks.append(
+                f"SOURCE {i}:\n"
+                f"  Title: {s.get('title') or 'Unknown'}\n"
+                f"  URL: {s.get('url') or 'N/A'}\n"
+                f"{copied}"
+                f"  Content: {content}\n"
+            )
+        return "\n".join(blocks)
+
+    @staticmethod
+    def _insufficient_result(reason: str) -> Dict[str, Any]:
+        return {
+            "verdict": "UNVERIFIABLE", "confidence": 0, "reason": reason,
+            "evidence_summary": "", "contradictions": [], "supporting_sources": [],
+            "contradicting_sources": [], "independent_sources": 0, "sources_used": [],
         }

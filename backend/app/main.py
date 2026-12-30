@@ -3,11 +3,13 @@ FastAPI main application entry point.
 """
 from contextlib import asynccontextmanager
 import asyncio
+import re
 import time
 import uuid
+from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 import structlog
 
 from app.core.config import settings
@@ -16,9 +18,14 @@ from app.core.rate_limit import identity_for, rate_limit_middleware
 from app.api.v1.verify import router as verify_router
 from app.api.v1.health import router as health_router
 from app.api.v1.keys import router as keys_router
+from app.api.mcp import router as mcp_router
+from app.api.v1.quotes import router as quotes_router
+from app.core.caller_keys import CallerKeysMiddleware
 from app.api.v1.metrics import router as metrics_router
 
 logger = structlog.get_logger()
+REQUEST_ID = re.compile(r"[\w-]{1,64}")
+WEB_APP = Path(__file__).resolve().parents[2] / "public" / "index.html"
 
 
 @asynccontextmanager
@@ -43,24 +50,24 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Hallucination Hunter API",
     description="Claim-level AI trust verification. Verify AI responses with real evidence.",
-    version="1.0.0",
+    version="2.0.0",
     lifespan=lifespan,
     docs_url="/docs",
     redoc_url="/redoc",
 )
 
 # ── CORS ─────────────────────────────────────────────────────
-# Extension origins: MV3 pages run under chrome-extension://<id>, Firefox
-# under moz-extension://. With allow_credentials=True the "*" entry echoes
-# the request Origin back; the regex below makes extension clients explicit.
+# Extension pages run under chrome-extension://<id> or moz-extension://<id>.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.BACKEND_CORS_ORIGINS,
     allow_origin_regex=r"(chrome-extension|moz-extension|safari-web-extension)://.*",
-    allow_credentials=True,
+    allow_credentials=False,  # keys travel in headers, never cookies
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.add_middleware(CallerKeysMiddleware)
 
 # ── Rate limiting (Redis per-key; health/keys/docs stay unlimited) ──
 app.middleware("http")(rate_limit_middleware)
@@ -74,7 +81,8 @@ async def request_context_middleware(request: Request, call_next):
     Clients may send X-Request-ID (extension correlates panel ↔ page);
     otherwise we mint one and echo it back on every response.
     """
-    request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:16]
+    supplied = request.headers.get("X-Request-ID", "")
+    request_id = supplied if REQUEST_ID.fullmatch(supplied) else uuid.uuid4().hex[:16]
     start = time.perf_counter()
     response = await call_next(request)
     duration_ms = int((time.perf_counter() - start) * 1000)
@@ -97,6 +105,8 @@ async def request_context_middleware(request: Request, call_next):
 # /health + /metrics stay open for probes/dashboards; /keys stays open
 # so new installs can get their key.
 app.include_router(verify_router, prefix="/api/v1", tags=["Verification"])
+app.include_router(quotes_router, prefix="/api/v1", tags=["Quotes & evidence"])
+app.include_router(mcp_router, tags=["MCP"])
 app.include_router(keys_router, prefix="/api/v1", tags=["API Keys"])
 app.include_router(metrics_router, prefix="/api/v1", tags=["Metrics"])
 app.include_router(health_router, prefix="/api/v1", tags=["Health & Upload"])
@@ -129,7 +139,7 @@ async def timeout_handler(request: Request, exc: Exception):
 
 @app.exception_handler(Exception)
 async def generic_error_handler(request: Request, exc: Exception):
-    logger.error("unhandled_error", path=str(request.url), error=str(exc))
+    logger.error("unhandled_error", path=request.url.path, error=type(exc).__name__)
     return JSONResponse(
         status_code=500,
         content=error_body("INTERNAL_ERROR", "An unexpected error occurred. Please try again."),
@@ -138,9 +148,12 @@ async def generic_error_handler(request: Request, exc: Exception):
 
 @app.get("/")
 async def root():
+    """The web app when it is deployed alongside, otherwise a short summary."""
+    if WEB_APP.is_file():
+        return FileResponse(WEB_APP)
     return {
         "name": "Hallucination Hunter API",
-        "version": "1.0.0",
+        "version": "2.0.0",
         "docs": "/docs",
         "health": "/api/v1/health",
     }

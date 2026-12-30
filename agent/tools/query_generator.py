@@ -1,10 +1,9 @@
 """
 Query Generator — generates optimal search queries per claim.
 """
-import json
 from typing import List, Dict, Any
 import structlog
-from agent.tools.llm_client import llm_client
+from agent.tools.llm_client import LLMNotConfigured, llm_client
 from agent.prompts.prompts import QUERY_GENERATION_SYSTEM, QUERY_GENERATION_USER
 
 logger = structlog.get_logger()
@@ -52,6 +51,8 @@ class QueryGenerator:
             logger.info("queries_generated", claim_id=claim.get("id"), count=len(queries))
             return queries
 
+        except LLMNotConfigured:
+            raise
         except Exception as e:
             logger.error("query_generation_error", error=str(e))
             # Fallback to direct claim text as query

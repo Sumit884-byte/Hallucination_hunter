@@ -1,0 +1,11 @@
+.env
+.env.*
+tests
+mobile
+extension
+docs
+database
+evals
+scripts
+*.pdf
+.venv

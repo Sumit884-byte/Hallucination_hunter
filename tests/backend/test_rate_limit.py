@@ -91,7 +91,14 @@ class TestCheckRateLimit:
 
 
 class TestIdentity:
-    def test_api_key_identity_hashes_raw_key(self):
+    def test_unchecked_keys_cannot_dodge_the_limit(self):
+        from starlette.requests import Request
+        a = Request(_scope(headers={"X-API-Key": "random-1"}))
+        b = Request(_scope(headers={"X-API-Key": "random-2"}))
+        assert identity_for(a) == identity_for(b) == "ip:1.2.3.4"
+
+    def test_api_key_identity_hashes_raw_key(self, monkeypatch):
+        monkeypatch.setattr(rate_limit.settings, "REQUIRE_API_KEY", True)
         from starlette.requests import Request
         req = Request(_scope(headers={"X-API-Key": "tl_secret"}))
         ident = identity_for(req)

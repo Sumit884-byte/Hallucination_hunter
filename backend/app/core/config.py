@@ -1,24 +1,31 @@
-from pydantic_settings import BaseSettings
-from typing import List
-import os
+from typing import Annotated, List
+
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     # App
     APP_ENV: str = "development"
     LOG_LEVEL: str = "INFO"
-    BACKEND_CORS_ORIGINS: List[str] = ["http://localhost:8081", "exp://localhost:8081", "*"]
+    BACKEND_CORS_ORIGINS: Annotated[List[str], NoDecode] = ["*"]
 
     # LLM
     GEMINI_API_KEY: str = ""
     OPENAI_API_KEY: str = ""
-    LLM_PROVIDER: str = "gemini"  # gemini | openai
+    LLM_PROVIDER: str = "gemini"  # gemini | openai (any OpenAI-compatible server)
+    GEMINI_MODEL: str = "gemini-3.8-flash"
+    OPENAI_MODEL: str = "gpt-4o-mini"
+    OPENAI_BASE_URL: str = "https://api.openai.com/v1"
+    # Let callers send their own key per request (X-LLM-Key / X-Search-Key).
+    ALLOW_CALLER_KEYS: bool = True
 
     # Search
     TAVILY_API_KEY: str = ""
 
     # Database
-    DATABASE_URL: str = "postgresql+asyncpg://hh_user:hh_password@localhost:5432/hallucination_hunter"
+    # Empty = run without storage: checks work, nothing is saved.
+    DATABASE_URL: str = ""
     POSTGRES_USER: str = "hh_user"
     POSTGRES_PASSWORD: str = "hh_password"
     POSTGRES_DB: str = "hallucination_hunter"
@@ -26,7 +33,8 @@ class Settings(BaseSettings):
     POSTGRES_PORT: int = 5432
 
     # Redis
-    REDIS_URL: str = "redis://localhost:6379/0"
+    # Empty = per-process memory for the cache and rate limiter.
+    REDIS_URL: str = ""
 
     # Security
     JWT_SECRET: str = "change_this_in_production"
@@ -41,6 +49,7 @@ class Settings(BaseSettings):
     # Agent
     MAX_RETRIEVAL_ITERATIONS: int = 3
     MAX_SOURCES_PER_CLAIM: int = 5
+    MAX_CLAIMS_PER_CHECK: int = 15
     AGENT_TIMEOUT_SECONDS: int = 120
 
     # Phase 1, Week 3: parallel claim verification + per-claim budget.
@@ -54,7 +63,7 @@ class Settings(BaseSettings):
     # Rate limiting
     RATE_LIMIT_REQUESTS_PER_MINUTE: int = 20
     RATE_LIMIT_ENABLED: bool = True
-    MAX_INPUT_length: int = 50000
+    MAX_INPUT_LENGTH: int = 50000
     MAX_FILE_SIZE_MB: int = 10
 
     # Phase 2, Week 6: per-claim verdict cache (Redis, fail-open).
@@ -72,10 +81,23 @@ class Settings(BaseSettings):
     DB_MAX_OVERFLOW: int = 20
     REDIS_SOCKET_TIMEOUT: int = 5
 
-    class Config:
-        env_file = ".env"
-        env_file_encoding = "utf-8"
-        case_sensitive = True
+    # Behind a proxy that sets the client address itself (e.g. Vercel).
+    TRUST_PROXY_HEADERS: bool = False
+
+    @field_validator("BACKEND_CORS_ORIGINS", mode="before")
+    @classmethod
+    def _split_origins(cls, value):
+        """Accept the comma-separated form used in .env.example, or JSON."""
+        if isinstance(value, str):
+            if value.strip().startswith("["):
+                import json
+                return json.loads(value)
+            return [v.strip() for v in value.split(",") if v.strip()]
+        return value
+
+    model_config = SettingsConfigDict(
+        env_file=".env", env_file_encoding="utf-8", case_sensitive=True, extra="ignore"
+    )
 
 
 settings = Settings()

@@ -5,24 +5,19 @@ Handles DB persistence, SSE streaming, and error handling.
 import asyncio
 import json
 import uuid
-from datetime import datetime, timezone
-from typing import AsyncGenerator, Optional, Dict, Any
+from typing import Any, AsyncGenerator, Dict, Optional
 import structlog
-from contextlib import asynccontextmanager
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.core.config import settings
 from app.core.cost import new_check, record_check_totals, summary as cost_summary
-from app.core.cost import estimated_cost_usd
 from app.models.models import (
     VerificationSession, Claim, Source, Evidence, AgentRun
 )
-from app.schemas.schemas import (
-    VerifyRequest, VerificationResponse, VerificationStatus,
-    ClaimResponse, EvidenceResponse, SourceResponse, VerifiedAnswerRequest, VerifiedAnswerResponse
-)
-from agent.tools.claim_extractor import ClaimExtractor
+from app.schemas.schemas import VerifiedAnswerResponse, VerifyRequest
+from agent.tools.llm_client import LLMError, llm_client
 from agent.prompts.prompts import VERIFIED_ANSWER_SYSTEM, VERIFIED_ANSWER_USER
 
 logger = structlog.get_logger()
@@ -32,6 +27,20 @@ def _get_agent(mode: str):
     """Lazy import to avoid circular imports."""
     from agent.agents.hallucination_hunter import HallucinationHunterAgent
     return HallucinationHunterAgent(mode=mode)
+
+
+def _failure(task: "asyncio.Task") -> Dict[str, str]:
+    """User-safe description of why the agent stopped early."""
+    exc = None if task.cancelled() else task.exception()
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
+        return {"message": str(exc) or "The check timed out.", "code": "TIMEOUT"}
+    if isinstance(exc, ValueError):
+        return {"message": str(exc), "code": "INVALID_INPUT"}
+    if isinstance(exc, LLMError):
+        return {"message": str(exc), "code": "AI_ERROR"}
+    if exc is not None:
+        logger.error("agent_failed", error=type(exc).__name__)
+    return {"message": "The check failed. Please try again.", "code": "AGENT_ERROR"}
 
 
 class VerificationService:
@@ -52,8 +61,9 @@ class VerificationService:
             mode=request.mode.value,
             status="pending",
         )
-        db.add(session)
-        await db.flush()
+        if db is not None:
+            db.add(session)
+            await db.flush()
         return session
 
     async def verify_with_stream(
@@ -82,6 +92,8 @@ class VerificationService:
         agent_task = asyncio.create_task(
             agent.verify(text, progress_callback=on_progress)
         )
+        # Wake the loop at once when the agent stops, even if it failed.
+        agent_task.add_done_callback(lambda _: events_queue.put_nowait((None, None)))
 
         # Tell the client how long to wait before reconnecting, if it drops.
         yield "retry: 10000\n: connected\n\n"
@@ -90,6 +102,9 @@ class VerificationService:
             while True:
                 try:
                     event, data = await asyncio.wait_for(events_queue.get(), timeout=10.0)
+                    if event is None:
+                        yield f"data: {json.dumps({'event': 'error', 'data': _failure(agent_task)})}\n\n"
+                        break
                     sse_data = json.dumps({"event": event, "data": data, "session_id": session_id})
                     yield f"data: {sse_data}\n\n"
 
@@ -102,23 +117,12 @@ class VerificationService:
                         break
 
                 except asyncio.TimeoutError:
-                    if agent_task.done():
-                        exc = agent_task.exception()
-                        if exc is not None:
-                            if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
-                                payload = {"message": str(exc), "code": "TIMEOUT"}
-                            elif isinstance(exc, ValueError):
-                                payload = {"message": str(exc), "code": "INVALID_INPUT"}
-                            else:
-                                payload = {"message": str(exc), "code": "AGENT_ERROR"}
-                            yield f"data: {json.dumps({'event': 'error', 'data': payload})}\n\n"
-                        break
                     # Send keepalive (prevents proxy/ext buffering timeouts)
                     yield ": keepalive\n\n"
 
         except Exception as e:
             logger.error("sse_stream_error", session_id=session_id, error=str(e))
-            payload = {"message": str(e), "code": "STREAM_ERROR"}
+            payload = {"message": "The check stopped unexpectedly. Please try again.", "code": "STREAM_ERROR"}
             yield f"data: {json.dumps({'event': 'error', 'data': payload})}\n\n"
         finally:
             if not agent_task.done():
@@ -155,114 +159,42 @@ class VerificationService:
         original_text: str,
         session_id: Optional[str] = None,
         mode: str = "standard",
+        api_key_id=None,
     ) -> VerifiedAnswerResponse:
         """
-        Generate a verified-answer rewrite of AI text using claim verification results.
+        Rewrite text using its verification results.
 
-        If session_id is provided and has complete verification results,
-        those results are reused; otherwise full verification is run.
+        A finished check is reused when it belongs to the caller and covers
+        the same text. Otherwise a new check runs.
         """
-        from agent.agents.hallucination_hunter import HallucinationHunterAgent
-
-        # Determine if we can reuse existing verification results
-        existing_session = None
-        if session_id:
-            try:
-                existing_session = await db.get(VerificationSession, uuid.UUID(session_id))
-            except (ValueError, Exception):
-                existing_session = None
-
-        # Run verification if no existing complete session
-        if existing_session is None or existing_session.status != "complete" or existing_session.trust_score is None:
-            verify_req = VerifyRequest(text=original_text, mode=mode)
-            session = await self.create_session(db, verify_req)
-            result = await self.verify_sync(
-                session_id=str(session.id),
-                text=original_text,
-                mode=mode,
-                db=db,
+        result = await self._stored_result(db, session_id, original_text, api_key_id)
+        if result is None:
+            session = await self.create_session(
+                db, VerifyRequest(text=original_text, mode=mode), api_key_id=api_key_id
             )
             session_id = str(session.id)
-        else:
-            result = {
-                "trust_score": existing_session.trust_score,
-                "total_claims": existing_session.total_claims or 0,
-                "verified": existing_session.verified_count or 0,
-                "false": existing_session.false_count or 0,
-                "unverifiable": existing_session.unverifiable_count or 0,
-                "claims": [],
-                "all_sources": [],
-                "processing_time_ms": 0,
-                "mode": mode,
-            }
-            session_id = session_id
+            result = await self.verify_sync(session_id=session_id, text=original_text, mode=mode, db=db)
 
-        # Generate rewritten text using the verified answer prompt
-        agent = HallucinationHunterAgent(mode=mode)
+        lines = []
+        for c in result["claims"]:
+            line = f"- [{c['verdict']}] {c['text']}"
+            if c.get("correction"):
+                line += f" (corrected: {c['correction']})"
+            urls = [s["url"] for s in c.get("sources", []) if s.get("stance")]
+            lines.append(line + (f" [source: {urls[0]}]" if urls else ""))
 
-        # Format verification results for the prompt
-        verified_answers = []
-        for c in result.get("claims", []):
-            verdict = c.get("verdict", "UNVERIFIABLE")
-            confidence = c.get("confidence", 0)
-            claim_text = c.get("text", "")
-            corrected = c.get("correction")
-            supporting = c.get("supporting_sources", [])
-            contradicting = c.get("contradicting_sources", [])
-
-            verified_answers.append({
-                "claim": claim_text,
-                "verdict": verdict,
-                "confidence": confidence,
-                "correction": corrected or "",
-                "supporting_sources": supporting,
-                "contradicting_sources": contradicting,
-            })
-
-        # Build a simplified summary
-        total = len(verified_answers)
-        verified_count = sum(1 for c in verified_answers if c["verdict"] == "VERIFIED")
-        false_count = sum(1 for c in verified_answers if c["verdict"] == "FALSE")
-        unverifiable_count = sum(1 for c in verified_answers if c["verdict"] == "UNVERIFIABLE")
-
-        verification_results_text = f"""{total} claims analyzed:
-- Verified: {verified_count}
-- False: {false_count}
-- Unverifiable: {unverifiable_count}
-
-Claim details:
-"""
-        for v in verified_answers:
-            verification_results_text += f"- [{v['verdict']}] {v['claim']}"
-            if v['correction']:
-                verification_results_text += f" (corrected: {v['correction']})"
-            verification_results_text += "\n"
-
-        # Run the verified answer generation
-        try:
-            result_dict = await agent.llm_client.complete_json(
+        rewritten = original_text
+        if any(c["verdict"] != "VERIFIED" for c in result["claims"]):
+            rewritten = (await llm_client.complete(
                 system_prompt=VERIFIED_ANSWER_SYSTEM,
                 user_prompt=VERIFIED_ANSWER_USER.format(
-                    original_text=original_text,
-                    verification_results=verification_results_text or "No claims were found in the text.",
+                    original_text=original_text, verification_results="\n".join(lines)
                 ),
                 temperature=0.1,
-            )
-        except Exception as e:
-            logger.error("verified_answer_error", error=str(e))
-            # Fallback: return original text if rewriting fails
-            return VerifiedAnswerResponse(
-                rewritten_text=original_text,
-                verification_id=session_id,
-                trust_score=result.get("trust_score") if 'result' in dir() else None,
-                total_claims=result.get("total_claims", 0) if 'result' in dir() else 0,
-                verified=result.get("verified", 0) if 'result' in dir() else 0,
-                false=result.get("false", 0) if 'result' in dir() else 0,
-                unverifiable=result.get("unverifiable", 0) if 'result' in dir() else 0,
-            )
+            )).strip()
 
         return VerifiedAnswerResponse(
-            rewritten_text=result_dict.get("rewritten_text", original_text),
+            rewritten_text=rewritten,
             verification_id=session_id,
             trust_score=result.get("trust_score"),
             total_claims=result.get("total_claims", 0),
@@ -271,13 +203,44 @@ Claim details:
             unverifiable=result.get("unverifiable", 0),
         )
 
+    async def _stored_result(self, db, session_id, text, api_key_id) -> Optional[Dict[str, Any]]:
+        if db is None or not session_id:
+            return None
+        try:
+            key = uuid.UUID(session_id)
+        except ValueError:
+            return None
+        found = await db.execute(
+            select(VerificationSession)
+            .where(VerificationSession.id == key)
+            .options(
+                selectinload(VerificationSession.claims)
+                .selectinload(Claim.evidence)
+                .selectinload(Evidence.source)
+            )
+        )
+        s = found.scalars().first()
+        if s is None or s.status != "complete" or s.api_key_id != api_key_id or s.input_text != text:
+            return None
+        stance = {True: "supports", False: "contradicts"}
+        return {
+            "trust_score": s.trust_score, "total_claims": s.total_claims, "verified": s.verified_count,
+            "false": s.false_count, "unverifiable": s.unverifiable_count,
+            "claims": [{
+                "text": c.text, "verdict": c.verdict, "correction": c.correction,
+                "sources": [{"url": e.source.url, "stance": stance.get(e.supports_claim)} for e in c.evidence],
+            } for c in sorted(s.claims, key=lambda c: c.claim_index)],
+        }
+
     async def _persist_results(
         self,
         db: AsyncSession,
         session_id: str,
         report: Dict[str, Any],
     ):
-        """Save verification results to PostgreSQL."""
+        """Save verification results to PostgreSQL (skipped without storage)."""
+        if db is None:
+            return
         try:
             # Update session
             from sqlalchemy import update
@@ -344,11 +307,9 @@ Claim details:
                         ev = Evidence(
                             claim_id=claim_obj.id,
                             source_id=source_id,
-                            snippet=src.get("content", "")[:2000],
+                            snippet=(src.get("quote") or src.get("content", ""))[:2000],
                             relevance_score=src.get("score"),
-                            supports_claim=(
-                                claim_data.get("verdict") == "VERIFIED"
-                            ),
+                            supports_claim={"supports": True, "contradicts": False}.get(src.get("stance")),
                         )
                         db.add(ev)
 

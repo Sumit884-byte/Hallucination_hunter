@@ -1,0 +1,14 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": { "index.py": { "maxDuration": 120, "excludeFiles": "{tests/**,mobile/**,extension/**,docs/**,database/**,evals/**,scripts/**,*.pdf}" } },
+  "headers": [
+    {
+      "source": "/((?!docs|redoc).*)",
+      "headers": [
+        { "key": "Content-Security-Policy", "value": "default-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" },
+        { "key": "X-Content-Type-Options", "value": "nosniff" },
+        { "key": "Referrer-Policy", "value": "no-referrer" }
+      ]
+    }
+  ]
+}

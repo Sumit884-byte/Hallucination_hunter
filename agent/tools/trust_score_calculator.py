@@ -45,7 +45,7 @@ class TrustScoreCalculator:
             Dict with trust_score, breakdown, weights_used
         """
         if not verified_claims:
-            return {"trust_score": 100, "breakdown": {}, "weights_used": {}}
+            return {"trust_score": None, "breakdown": {}, "weights_used": {}}
 
         total_weight = 0
         weighted_score = 0
@@ -76,8 +76,9 @@ class TrustScoreCalculator:
                 sev = severity if isinstance(severity, str) else "MEDIUM"
                 penalty += SEVERITY_PENALTY.get(sev.upper(), 8) * weight
 
-        if total_weight == 0:
-            return {"trust_score": 100, "breakdown": breakdown, "penalty": 0}
+        # Nothing was judged, so there is nothing to score.
+        if breakdown["VERIFIED"] + breakdown["FALSE"] == 0:
+            return {"trust_score": None, "breakdown": breakdown, "penalty": 0}
 
         raw_score = weighted_score / total_weight
         # Apply severity penalty (normalized by total weight)

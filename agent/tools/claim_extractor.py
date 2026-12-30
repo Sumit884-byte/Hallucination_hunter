@@ -1,7 +1,6 @@
 """
 Claim Extractor — splits AI text into discrete, verifiable factual claims.
 """
-import json
 from typing import List, Dict, Any
 import structlog
 from agent.tools.llm_client import llm_client
@@ -30,45 +29,31 @@ class ClaimExtractor:
 
         prompt = CLAIM_EXTRACTION_USER.format(text=text)
 
-        try:
-            result = await llm_client.complete_json(
-                system_prompt=CLAIM_EXTRACTION_SYSTEM,
-                user_prompt=prompt,
-                temperature=0.0,
-            )
+        result = await llm_client.complete_json(
+            system_prompt=CLAIM_EXTRACTION_SYSTEM,
+            user_prompt=prompt,
+            temperature=0.0,
+        )
+        claims = result.get("claims", []) if isinstance(result, dict) else result
 
-            claims = result.get("claims", [])
+        normalized = []
+        for claim in claims if isinstance(claims, list) else []:
+            if not isinstance(claim, dict) or not str(claim.get("text") or "").strip():
+                continue
+            entities = claim.get("entities")
+            normalized.append({
+                # Our own ids: models sometimes repeat theirs.
+                "id": f"claim_{len(normalized) + 1}",
+                "text": str(claim["text"]).strip(),
+                "type": self._normalize_type(str(claim.get("type") or "general")),
+                "importance": self._normalize_importance(str(claim.get("importance") or "medium")),
+                "entities": {
+                    k: [str(x) for x in v] for k, v in entities.items() if isinstance(v, list)
+                } if isinstance(entities, dict) else {},
+            })
 
-            # Normalize and validate
-            normalized = []
-            for i, claim in enumerate(claims):
-                if not claim.get("text", "").strip():
-                    continue
-
-                normalized.append({
-                    "id": claim.get("id", f"claim_{i+1}"),
-                    "text": claim["text"].strip(),
-                    "type": self._normalize_type(claim.get("type", "general")),
-                    "importance": self._normalize_importance(claim.get("importance", "medium")),
-                    "entities": claim.get("entities", {
-                        "people": [], "organizations": [], "locations": [],
-                        "dates": [], "numbers": [], "statistics": []
-                    }),
-                })
-
-            logger.info("claim_extraction_complete", count=len(normalized))
-            return normalized
-
-        except Exception as e:
-            logger.error("claim_extraction_error", error=str(e))
-            # Fallback: return text as single untyped claim
-            return [{
-                "id": "claim_1",
-                "text": text[:500],
-                "type": "general",
-                "importance": "medium",
-                "entities": {},
-            }]
+        logger.info("claim_extraction_complete", count=len(normalized))
+        return normalized
 
     def _normalize_type(self, claim_type: str) -> str:
         valid_types = {

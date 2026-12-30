@@ -6,6 +6,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 import structlog
 
+from app.core.caller_keys import llm_key, search_key
 from app.core.config import settings
 from app.schemas.schemas import HealthResponse
 
@@ -24,38 +25,35 @@ async def health():
     # DB check
     try:
         from app.core.database import engine
+        if engine is None:
+            raise LookupError
         async with engine.connect() as conn:
             await conn.execute(text("SELECT 1"))
         db_status = "ok"
+    except LookupError:
+        db_status = "disabled"
     except Exception as e:
-        db_status = f"error: {str(e)[:50]}"
+        db_status = f"error: {type(e).__name__}"
 
     # Redis check
     try:
-        import redis.asyncio as aioredis
-        r = aioredis.from_url(settings.REDIS_URL)
-        await r.ping()
-        redis_status = "ok"
+        if settings.REDIS_URL:
+            import redis.asyncio as aioredis
+            async with aioredis.from_url(settings.REDIS_URL, socket_connect_timeout=2) as r:
+                await r.ping()
+            redis_status = "ok"
+        else:
+            redis_status = "in_memory"
     except Exception as e:
-        redis_status = f"error: {str(e)[:50]}"
+        redis_status = f"error: {type(e).__name__}"
 
-    # LLM check
-    if settings.LLM_PROVIDER == "gemini" and settings.GEMINI_API_KEY and settings.GEMINI_API_KEY != "your_gemini_api_key_here":
-        llm_status = "configured"
-    elif settings.LLM_PROVIDER == "openai" and settings.OPENAI_API_KEY and settings.OPENAI_API_KEY != "your_openai_api_key_here":
-        llm_status = "configured"
-    else:
-        llm_status = "not_configured"
-
-    # Search check
-    if settings.TAVILY_API_KEY and settings.TAVILY_API_KEY != "your_tavily_api_key_here":
-        search_status = "configured"
-    else:
-        search_status = "not_configured"
+    # Is a server-side key present? (Callers can also bring their own.)
+    llm_status = "configured" if llm_key() else "not_configured"
+    search_status = "configured" if search_key() else "wikipedia"
 
     return HealthResponse(
         status="ok",
-        version="1.0.0",
+        version="2.0.0",
         database=db_status,
         redis=redis_status,
         llm=llm_status,
@@ -94,7 +92,8 @@ async def ocr_image(file: UploadFile = File(...)):
             "warning": "OCR confidence is low. Please review the extracted text." if confidence < 0.6 else None,
         }
     except RuntimeError as e:
-        raise HTTPException(503, str(e))
+        logger.warning("ocr_unavailable", error=str(e)[:200])
+        raise HTTPException(503, "Reading text from images is not available on this server.")
 
 
 @router.post("/upload")
@@ -114,9 +113,9 @@ async def upload_document(file: UploadFile = File(...)):
             text = content.decode("utf-8", errors="replace")
 
         elif ext == "pdf":
-            import PyPDF2
+            from pypdf import PdfReader
             import io
-            reader = PyPDF2.PdfReader(io.BytesIO(content))
+            reader = PdfReader(io.BytesIO(content))
             pages = []
             for i, page in enumerate(reader.pages):
                 page_text = page.extract_text() or ""
@@ -145,4 +144,5 @@ async def upload_document(file: UploadFile = File(...)):
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(500, f"Failed to process document: {str(e)}")
+        logger.warning("upload_unreadable", error=type(e).__name__)
+        raise HTTPException(422, "That document could not be read.")

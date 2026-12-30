@@ -1,7 +1,7 @@
 """
 History-scoping tests (Phase 2, Week 7).
 
-Covers: keyless callers see the legacy unscoped history; keyed callers get
+Covers: keyless callers see only keyless rows; keyed callers get
 queries filtered to their own api_key_id (list, get-one, delete-one); and
 DELETE /data always requires a key and only wipes that key's rows.
 DB-free: asserts on built SQL + a recording FakeSession.
@@ -59,10 +59,10 @@ def _key():
 
 
 class TestScopingHelpers:
-    def test_unscoped_without_key(self):
-        assert len(_history_base(None)) == 1  # status filter only
-        # No WHERE clause at all for legacy keyless callers.
-        assert _scoped_session_query(None).whereclause is None
+    def test_keyless_sees_only_keyless_rows(self):
+        # Keyless callers must never see rows that belong to a key.
+        assert len(_history_base(None)) == 2
+        assert "api_key_id IS NULL" in str(_scoped_session_query(None).whereclause)
 
     def test_scoped_with_key(self):
         key = _key()

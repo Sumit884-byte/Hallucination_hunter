@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import func, select, desc
+from sqlalchemy.orm import selectinload
 import structlog
 
 from agent.tools.claim_extractor import ClaimExtractor
@@ -20,11 +21,13 @@ from app.schemas.schemas import (
     VerifyRequest, VerificationResponse, ExtractClaimsRequest,
     ExtractClaimsResponse, AgentVerifyRequest, AgentVerifyResponse,
     VerificationStatus, ClaimResponse, SourceResponse, EvidenceResponse,
-    HistoryListResponse, VerifiedAnswerResponse,
+    HistoryListResponse, VerifiedAnswerRequest, VerifiedAnswerResponse,
 )
+from agent.tools.llm_client import LLMError
 from app.services.verification_service import verification_service
 
 router = APIRouter()
+_STANCE = {"supports": True, "contradicts": False}
 logger = structlog.get_logger()
 
 
@@ -54,11 +57,13 @@ async def verify(
         )
     except TimeoutError:
         raise HTTPException(504, "Verification timed out. Try with fewer claims or QUICK mode.")
+    except LLMError as e:
+        raise HTTPException(502, str(e))
     except ValueError as e:
         raise HTTPException(422, str(e))
     except Exception as e:
         logger.error("verify_error", error=str(e))
-        raise HTTPException(500, f"Verification failed: {str(e)}")
+        raise HTTPException(500, "Verification failed. Please try again.")
 
     return _build_response(session_id, result)
 
@@ -79,9 +84,13 @@ async def verified_answer(
     - [Source: url] is added after corrected claims
     """
     session = await verification_service.verified_answer(
-        db, request.text, session_id=request.session_id, mode=request.mode.value
+        db, request.original_text, session_id=request.session_id,
+        mode=request.mode.value, api_key_id=_key_id(api_key),
     )
     return session
+
+
+# ── POST /verify/stream ───────────────────────────────────────
 @router.post("/verify/stream")
 async def verify_stream(
     request: VerifyRequest,
@@ -112,7 +121,6 @@ async def verify_stream(
             "Cache-Control": "no-cache, no-transform",
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
-            "Access-Control-Allow-Origin": "*",
         },
     )
 
@@ -159,8 +167,8 @@ async def agent_verify(
     )
 
     return AgentVerifyResponse(
-        safe=(result.get("trust_score", 0) >= 70),
-        trust_score=result.get("trust_score", 0),
+        safe=((result.get("trust_score") or 0) >= 70 and not result.get("false", 0)),
+        trust_score=result.get("trust_score"),
         total_claims=result.get("total_claims", 0),
         verified=result.get("verified", 0),
         false=result.get("false", 0),
@@ -186,6 +194,8 @@ async def get_history(
     api_key: Optional[ApiKey] = Depends(require_api_key),
 ):
     """Get verification history (paginated). Scoped to the calling key."""
+    if db is None:
+        return HistoryListResponse(items=[], total=0, page=max(page, 1), page_size=page_size)
     page = max(page, 1)
     page_size = min(max(page_size, 1), 100)  # cap: full-table scans are abuse
     offset = (page - 1) * page_size
@@ -219,13 +229,20 @@ async def get_history_item(
     db: AsyncSession = Depends(get_db),
     api_key: Optional[ApiKey] = Depends(require_api_key),
 ):
+    row_id = _session_uuid(session_id, db)
     result = await db.execute(
-        _scoped_session_query(api_key).where(VerificationSession.id == session_id)
+        _scoped_session_query(api_key)
+        .where(VerificationSession.id == row_id)
+        .options(
+            selectinload(VerificationSession.claims)
+            .selectinload(Claim.evidence)
+            .selectinload(Evidence.source)
+        )
     )
     session = result.scalars().first()
     if not session:
         raise HTTPException(404, "Verification not found")
-    return _session_to_response(session)
+    return _session_to_response(session, with_claims=True)
 
 
 # ── DELETE /history/{id} ─────────────────────────────────────
@@ -235,8 +252,9 @@ async def delete_history_item(
     db: AsyncSession = Depends(get_db),
     api_key: Optional[ApiKey] = Depends(require_api_key),
 ):
+    row_id = _session_uuid(session_id, db)
     result = await db.execute(
-        _scoped_session_query(api_key).where(VerificationSession.id == session_id)
+        _scoped_session_query(api_key).where(VerificationSession.id == row_id)
     )
     session = result.scalars().first()
     if not session:
@@ -259,6 +277,8 @@ async def delete_my_data(
     """
     if api_key is None:
         raise HTTPException(401, "An API key is required to delete personal data.")
+    if db is None:
+        return {"deleted": 0}
     result = await db.execute(
         select(VerificationSession).where(VerificationSession.api_key_id == api_key.id)
     )
@@ -278,17 +298,30 @@ def _key_id(api_key: Optional[ApiKey]):
 def _history_base(api_key: Optional[ApiKey]):
     """Shared WHERE conditions for history list + count (key-scoped)."""
     conditions = [VerificationSession.status == "complete"]
-    if api_key is not None:
-        conditions.append(VerificationSession.api_key_id == api_key.id)
+    conditions.append(_owner(api_key))
     return conditions
+
+
+def _owner(api_key: Optional[ApiKey]):
+    """Keyless callers share the keyless rows and never see a key's rows."""
+    if api_key is None:
+        return VerificationSession.api_key_id.is_(None)
+    return VerificationSession.api_key_id == api_key.id
+
+
+def _session_uuid(session_id: str, db) -> uuid.UUID:
+    """Bad ids and storage-free servers both mean "not found"."""
+    try:
+        if db is not None:
+            return uuid.UUID(session_id)
+    except ValueError:
+        pass
+    raise HTTPException(404, "Verification not found")
 
 
 def _scoped_session_query(api_key: Optional[ApiKey]):
     """Base session query: callers only ever see their own key's rows."""
-    stmt = select(VerificationSession)
-    if api_key is not None:
-        stmt = stmt.where(VerificationSession.api_key_id == api_key.id)
-    return stmt
+    return select(VerificationSession).where(_owner(api_key))
 
 
 # ── Helpers ───────────────────────────────────────────────────
@@ -304,6 +337,7 @@ def _build_response(session_id: str, result: Dict) -> VerificationResponse:
         unverifiable=result.get("unverifiable", 0),
         claims=[_claim_to_response(c) for c in result.get("claims", [])],
         processing_time_ms=result.get("processing_time_ms"),
+        skipped_claims=result.get("skipped_claims", 0),
         created_at=datetime.now(timezone.utc),
     )
 
@@ -325,8 +359,11 @@ def _claim_to_response(c: Dict) -> ClaimResponse:
             EvidenceResponse(
                 id=str(uuid.uuid4()),
                 snippet=s.get("content", "")[:500],
+                quote=s.get("quote"),
+                stance=s.get("stance"),
+                copy_of=s.get("copy_of"),
                 relevance_score=s.get("score"),
-                supports_claim=(c.get("verdict") == "VERIFIED"),
+                supports_claim=_STANCE.get(s.get("stance")),
                 source=SourceResponse(
                     id=str(uuid.uuid4()),
                     url=s.get("url", ""),
@@ -336,12 +373,14 @@ def _claim_to_response(c: Dict) -> ClaimResponse:
                     source_type=s.get("source_type"),
                 )
             )
-            for s in c.get("sources", [])[:3]
+            for s in c.get("sources", [])[:4]
         ],
+        contradictions=c.get("contradictions") or [],
+        independent_sources=c.get("independent_sources"),
     )
 
 
-def _session_to_response(s: VerificationSession) -> VerificationResponse:
+def _session_to_response(s: VerificationSession, with_claims: bool = False) -> VerificationResponse:
     return VerificationResponse(
         verification_id=str(s.id),
         status=VerificationStatus(s.status) if s.status in [e.value for e in VerificationStatus] else VerificationStatus.COMPLETE,
@@ -350,7 +389,27 @@ def _session_to_response(s: VerificationSession) -> VerificationResponse:
         verified=s.verified_count or 0,
         false=s.false_count or 0,
         unverifiable=s.unverifiable_count or 0,
-        claims=[],
+        claims=[_stored_claim(c) for c in sorted(s.claims, key=lambda c: c.claim_index)] if with_claims else [],
         processing_time_ms=s.processing_time_ms,
         created_at=s.created_at,
+    )
+
+
+def _stored_claim(c: Claim) -> ClaimResponse:
+    return ClaimResponse(
+        id=str(c.id), claim_index=c.claim_index, text=c.text, claim_type=c.claim_type,
+        importance=c.importance, verdict=c.verdict, confidence=c.confidence, severity=c.severity,
+        reasoning=c.reasoning, correction=c.correction, correction_evidence=c.correction_evidence,
+        evidence=[
+            EvidenceResponse(
+                id=str(e.id), snippet=e.snippet[:500], relevance_score=e.relevance_score,
+                supports_claim=e.supports_claim,
+                source=SourceResponse(
+                    id=str(e.source.id), url=e.source.url, title=e.source.title,
+                    quality_score=e.source.quality_score,
+                    quality_reasons=e.source.quality_reasons or [], source_type=e.source.source_type,
+                ),
+            )
+            for e in c.evidence
+        ],
     )

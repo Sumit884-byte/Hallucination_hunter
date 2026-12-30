@@ -3,15 +3,16 @@ Source Ranker — scores source quality on a 0-100 scale.
 """
 import re
 from typing import List, Dict, Any, Tuple
-from urllib.parse import urlparse
 import structlog
+
+from agent.tools.domains import host_in, host_of
 
 logger = structlog.get_logger()
 
 
 # High-quality domain patterns
 GOVERNMENT_DOMAINS = re.compile(
-    r"\.(gov|gov\.\w{2}|gc\.ca|europa\.eu|un\.org|who\.int|cdc\.gov|nih\.gov)$"
+    r"(^|\.)(gov|mil|gov\.\w{2}|nic\.in|gc\.ca|europa\.eu)$"
 )
 ACADEMIC_DOMAINS = re.compile(
     r"\.(edu|ac\.\w{2,3}|edu\.\w{2,3})$"
@@ -84,10 +85,8 @@ class SourceRanker:
         if not url:
             return 10, ["No URL provided"], "unknown"
 
-        try:
-            parsed = urlparse(url)
-            domain = parsed.netloc.lower().replace("www.", "")
-        except Exception:
+        domain = host_of(url)
+        if not domain:
             return 10, ["Invalid URL"], "unknown"
 
         # ── Government ─────────────────────────────────
@@ -101,31 +100,31 @@ class SourceRanker:
             score += 40
             reasons.append("Academic institution")
             source_type = "academic"
-        elif any(pub in domain for pub in ACADEMIC_PUBLISHERS):
+        elif host_in(domain, ACADEMIC_PUBLISHERS):
             score += 38
-            reasons.append("Peer-reviewed academic publisher")
+            reasons.append("Academic publisher or repository")
             source_type = "academic"
 
         # ── Official organizations ───────────────────────
-        elif any(org in domain for org in OFFICIAL_ORGS):
+        elif host_in(domain, OFFICIAL_ORGS):
             score += 42
             reasons.append("Official international organization")
             source_type = "government"
 
         # ── Encyclopedic ────────────────────────────────
-        elif any(enc in domain for enc in ENCYCLOPEDIA_DOMAINS):
+        elif host_in(domain, ENCYCLOPEDIA_DOMAINS):
             score += 25
             reasons.append("Encyclopedic source")
             source_type = "encyclopedia"
 
         # ── Established news ────────────────────────────
-        elif any(news in domain for news in ESTABLISHED_NEWS):
+        elif host_in(domain, ESTABLISHED_NEWS):
             score += 22
             reasons.append("Established news organization")
             source_type = "news"
 
         # ── Low quality ─────────────────────────────────
-        elif any(low in domain for low in LOW_QUALITY_SIGNALS):
+        elif host_in(domain, LOW_QUALITY_SIGNALS):
             score -= 15
             reasons.append("User-generated content platform")
             source_type = "unknown"

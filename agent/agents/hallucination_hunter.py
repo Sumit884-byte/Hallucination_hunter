@@ -1,10 +1,10 @@
 """
 Hallucination Hunter Agent — Main Orchestrator
-Coordinates all 11 modules to produce a complete verification report.
+Extract claims, find evidence, judge, check the quotations, score.
 """
 import asyncio
 import time
-from typing import List, Dict, Any, AsyncGenerator, Optional, Callable
+from typing import Any, Callable, Dict, List, Optional
 import structlog
 
 from agent.tools.claim_extractor import ClaimExtractor
@@ -13,7 +13,8 @@ from agent.tools.claim_verifier import ClaimVerifier
 from agent.tools.confidence_scorer import ConfidenceScorer
 from agent.tools.trust_score_calculator import TrustScoreCalculator
 from agent.tools.correction_generator import CorrectionGenerator
-from agent.tools.source_ranker import SourceRanker
+from agent.tools.evidence import merge_sources
+from agent.tools.llm_client import LLMError, LLMNotConfigured
 from app.core.cache import get_cached_verdict, set_cached_verdict
 from app.core.config import settings
 
@@ -70,6 +71,8 @@ class HallucinationHunterAgent:
         logger.info("agent_stage", stage="claim_extraction")
 
         claims = await self.claim_extractor.extract(text)
+        skipped = max(0, len(claims) - settings.MAX_CLAIMS_PER_CHECK)
+        claims = claims[:settings.MAX_CLAIMS_PER_CHECK]
 
         await emit("claims_extracted", {
             "count": len(claims),
@@ -77,7 +80,9 @@ class HallucinationHunterAgent:
         })
 
         if not claims:
-            return self._empty_report(text, "No verifiable claims found in the text.")
+            report = self._empty_report("No checkable factual claims were found in this text.")
+            await emit("complete", report)
+            return report
 
         # ── Stage 2–6: Per-claim pipeline (parallel, bounded) ────
         # Claims run concurrently under a semaphore so one slow claim can't
@@ -101,7 +106,10 @@ class HallucinationHunterAgent:
                     logger.error(
                         "claim_failed", claim_id=single_claim.get("id"), error=str(e)
                     )
-                    return await self._failed_claim(single_claim, index, str(e), emit)
+                    # Only messages written for users leave the server.
+                    known = isinstance(e, (LLMError, LLMNotConfigured, TimeoutError))
+                    reason = str(e) if known else "The search or AI service failed."
+                    return await self._failed_claim(single_claim, index, reason, emit)
 
         verified_claims = list(
             await asyncio.gather(*[run_one(i, c) for i, c in enumerate(claims)])
@@ -133,6 +141,7 @@ class HallucinationHunterAgent:
             "all_sources": list(all_sources.values()),
             "processing_time_ms": processing_time_ms,
             "mode": self.mode,
+            "skipped_claims": skipped,
         }
 
         await emit("complete", report)
@@ -167,6 +176,7 @@ class HallucinationHunterAgent:
                 "contradictions": cached.get("contradictions", []),
                 "correction": cached.get("correction"),
                 "correction_evidence": cached.get("correction_evidence"),
+                "independent_sources": cached.get("independent_sources"),
                 "sources": cached.get("sources", []),
             }
             await emit("claim_verified", {
@@ -189,7 +199,8 @@ class HallucinationHunterAgent:
         # ── Evidence Retrieval (with iteration) ─────────────
         sources = []
         for iteration in range(self.max_iterations):
-            sources = await self.evidence_retriever.retrieve(claim, iteration=iteration)
+            found = await self.evidence_retriever.retrieve(claim, iteration=iteration)
+            sources = merge_sources(sources, found)[:settings.MAX_SOURCES_PER_CLAIM + iteration]
 
             await emit("sources_found", {
                 "claim_id": claim_id,
@@ -213,6 +224,7 @@ class HallucinationHunterAgent:
         })
 
         verification = await self.claim_verifier.verify(claim, sources)
+        sources = verification.get("sources_used") or sources
 
         # ── Confidence Scoring ──────────────────────────────
         confidence = self.confidence_scorer.score(
@@ -233,7 +245,8 @@ class HallucinationHunterAgent:
         # ── Correction Generation ───────────────────────────
         correction = None
         if verification["verdict"] == "FALSE" and sources:
-            correction = await self.correction_generator.generate(claim, sources)
+            against = [s for s in sources if s.get("stance") == "contradicts"]
+            correction = await self.correction_generator.generate(claim, against or sources)
 
         # ── Assemble claim result ───────────────────────────
         claim_result = {
@@ -250,6 +263,7 @@ class HallucinationHunterAgent:
             "contradictions": verification.get("contradictions", []),
             "correction": correction.get("correction") if correction else None,
             "correction_evidence": correction.get("evidence_basis") if correction else None,
+            "independent_sources": verification.get("independent_sources"),
             "sources": sources,
         }
 
@@ -263,7 +277,11 @@ class HallucinationHunterAgent:
         })
 
         # ── Populate the verdict cache for future identical claims ──
+        # "We found nothing" may only be a bad search, so it is not remembered.
+        if claim_result["verdict"] == "UNVERIFIABLE":
+            return claim_result
         await set_cached_verdict(claim["text"], {
+            "independent_sources": claim_result["independent_sources"],
             "verdict": claim_result["verdict"],
             "confidence": claim_result["confidence"],
             "severity": claim_result["severity"],
@@ -299,6 +317,7 @@ class HallucinationHunterAgent:
             "verdict": "UNVERIFIABLE",
             "confidence": 0,
             "claim_index": index,
+            "skipped_claims": 0,
             "error": reason,
         })
         return {
@@ -310,7 +329,7 @@ class HallucinationHunterAgent:
             "verdict": "UNVERIFIABLE",
             "confidence": 0,
             "severity": severity,
-            "reasoning": f"Verification failed for this claim: {reason}",
+            "reasoning": f"This claim could not be checked: {reason}",
             "evidence_summary": "",
             "contradictions": [],
             "correction": None,
@@ -327,7 +346,7 @@ class HallucinationHunterAgent:
             return avg_quality >= 40
         return False
 
-    def _empty_report(self, text: str, reason: str) -> Dict[str, Any]:
+    def _empty_report(self, reason: str) -> Dict[str, Any]:
         return {
             "trust_score": None,
             "total_claims": 0,
@@ -338,5 +357,6 @@ class HallucinationHunterAgent:
             "all_sources": [],
             "processing_time_ms": 0,
             "mode": self.mode,
+            "skipped_claims": 0,
             "error": reason,
         }

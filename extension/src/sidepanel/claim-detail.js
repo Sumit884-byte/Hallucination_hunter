@@ -1,10 +1,9 @@
 // sidepanel/claim-detail.js - Claim Detail Page
-import { VERDICT_CONFIG } from '../shared/constants';
 
 const VERDICT_COLORS = {
-  VERIFIED: { color: '#10B981', bg: '#ECFDF5', border: '#10B981', label: 'Verified', icon: '✓' },
-  FALSE: { color: '#EF4444', bg: '#FEF2F2', border: '#EF4444', label: 'False', icon: '✗' },
-  UNVERIFIABLE: { color: '#F59E0B', bg: '#FFFBEB', border: '#F59E0B', label: 'Unverifiable', icon: '?' },
+  VERIFIED: { color: '#10B981', bg: '#ECFDF5', border: '#10B981', label: 'Supported', icon: '✓' },
+  FALSE: { color: '#EF4444', bg: '#FEF2F2', border: '#EF4444', label: 'Contradicted', icon: '✗' },
+  UNVERIFIABLE: { color: '#F59E0B', bg: '#FFFBEB', border: '#F59E0B', label: 'Not enough evidence', icon: '?' },
 };
 
 const SEVERITY_CONFIG = {
@@ -14,28 +13,16 @@ const SEVERITY_CONFIG = {
   LOW: { color: '#6B7280', bg: '#F3F4F6' },
 };
 
-function init() {
-  parseClaimFromURL();
+async function init() {
+  const { hh_claim } = await chrome.storage.session.get('hh_claim');
+  window.claimData = hh_claim;
   setupEventListeners();
   renderClaim();
 }
 
-function parseClaimFromURL() {
-  const params = new URLSearchParams(window.location.search);
-  const claimStr = params.get('claim');
-  if (claimStr) {
-    try {
-      window.claimData = JSON.parse(decodeURIComponent(claimStr));
-    } catch (e) {
-      console.error('Failed to parse claim:', e);
-      window.claimData = null;
-    }
-  }
-}
-
 function setupEventListeners() {
   document.getElementById('back-btn').addEventListener('click', () => {
-    window.history.back();
+    window.close();
   });
 }
 
@@ -67,7 +54,7 @@ function renderClaim() {
   const confidence = claim.confidence ?? 0;
   const confidenceColor = confidence >= 80 ? '#10B981' : confidence >= 50 ? '#F59E0B' : '#EF4444';
   const confidenceBox = document.getElementById('confidence-box');
-  confidenceBox.querySelector('.confidence-value').textContent = `${confidence}%`;
+  confidenceBox.querySelector('.confidence-value').textContent = `${confidence}/100`;
   confidenceBox.querySelector('.confidence-value').style.color = confidenceColor;
 
   // Severity
@@ -127,7 +114,7 @@ function renderEvidence(evidence) {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const url = btn.dataset.url;
-      if (url) {
+      if (/^https?:/.test(url)) {
         chrome.tabs.create({ url });
       }
     });
@@ -141,7 +128,8 @@ function renderEvidenceItem(ev, index) {
 
   return `
     <div class="evidence-item">
-      <p class="evidence-snippet">"${escapeHtml(ev.snippet || '')}"</p>
+      <p class="evidence-snippet">${ev.quoted ? `"${escapeHtml(ev.snippet)}"` : escapeHtml(ev.snippet)}</p>
+      <p class="source-publisher">${ev.quoted ? (ev.stance === 'contradicts' ? 'Exact quote, contradicts the claim' : 'Exact quote, supports the claim') : 'Also read, not quoted'}</p>
       <div class="evidence-source">
         <div class="source-info">
           <p class="source-title" title="${escapeHtml(source.title || source.url || 'Unknown')}">${escapeHtml(source.title || source.url || 'Unknown')}</p>
@@ -163,9 +151,7 @@ function renderEvidenceItem(ev, index) {
 }
 
 function escapeHtml(text) {
-  const div = document.createElement('div');
-  div.textContent = text;
-  return div.innerHTML;
+  return String(text ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 }
 
 init();

@@ -21,7 +21,9 @@ final `manifest.json` matches before the Dec 18 submission.
 ## Recommended manifest shape (A1/A2 to confirm)
 
 - `permissions`: `contextMenus` (right-click "Verify selection"), `storage`
-  (per-install key + settings), `sidePanel` (report UI). Nothing else.
+  (keys + settings, on this device), `sidePanel` (report UI), `activeTab` and
+  `scripting` (read the selection or latest answer after a click), and
+  `notifications` (say when a check ends). Nothing else.
 - `host_permissions`: ONLY the prod API origin. No `<all_urls>`, no
   search-provider or LLM origins (those calls happen server-side).
 - Content scripts / adapters (ChatGPT, Claude, Gemini, Perplexity) run under

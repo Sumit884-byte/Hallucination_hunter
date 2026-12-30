@@ -1,42 +1,62 @@
-# Hallucination Hunter (TruthLayer)
+# TruthLayer (Hallucination Hunter)
 
-Claim-level AI trust verification. Paste an AI answer, get per-claim
-`VERIFIED / FALSE / UNVERIFIABLE` verdicts with real sources and a Trust Score.
+Checks whether a source really says what an AI claims it says.
 
-## One-command backend (API + Postgres + Redis)
+**Live site:** https://truthlayer-quotes.vercel.app
 
-```bash
-docker compose up --build
-```
+1. **Check a quote.** Give a quotation and a link, PDF or pasted text. Code compares the words and shows the real passage and every change. No AI, no key.
+2. **Check an AI answer.** The text is split into claims, evidence is searched, and an AI judges each claim. It must copy the sentence it relied on. If code cannot find that sentence in the source, the verdict is dropped and the claim becomes "Not enough evidence".
 
-- API: http://localhost:8000/docs
-- Health: http://localhost:8000/api/v1/health
+This stops invented evidence. It does not make judgements perfect: the AI can misread a real passage, and a source can be wrong.
 
-No `.env` needed to boot. For real LLM/search results, copy keys first:
+This is a fork of [alwaysalearner1234/Hallucination_hunter](https://github.com/alwaysalearner1234/Hallucination_hunter). The original has no licence file.
 
-```bash
-cp .env.example .env   # fill in GEMINI_API_KEY + TAVILY_API_KEY
-docker compose up --build
-```
-
-Without keys the API still boots; `/api/v1/health` reports
-`llm: not_configured` / `search: not_configured`.
-
-## Tests
+## Run it
 
 ```bash
+python -m venv .venv && . .venv/bin/activate
 pip install -r backend/requirements.txt
-pytest
+uvicorn index:app --reload
 ```
 
-## Docs
+Open http://localhost:8000. It needs no keys, database or Redis to start. Copy `.env.example` to `.env` to set them.
 
-- `docs/README.md` — features and project structure
-- `docs/SETUP.md` — full local setup (mobile app, OCR, troubleshooting)
-- `docs/ARCHITECTURE.md` — pipeline and design decisions
-- `docs/api-contract.md` — API contract v2 (schemas + SSE events)
-- `docs/staging-runbook.md` — staging deploy + smoke test
-- `docs/production-runbook.md` — prod deploy, backups, on-call (Phase 3 B)
-- `docs/privacy-policy.md` — privacy policy draft for the Web Store listing
-- `docs/data-handling.md` — public data-handling page
-- `docs/extension-permissions-review.md` — minimum-permissions manifest review
+| Setting | Without it |
+|---|---|
+| `GEMINI_API_KEY` | Visitors enter their own key to judge claims; quote checks still work |
+| `TAVILY_API_KEY` | Evidence comes from English Wikipedia only, which limits searches per minute |
+| `DATABASE_URL` | No history and no issued API keys |
+| `REDIS_URL` | Rate limits and cached verdicts live in each server process |
+
+A local model works too: `LLM_PROVIDER=openai OPENAI_API_KEY=local OPENAI_BASE_URL=http://localhost:11434/v1 OPENAI_MODEL=qwen3:8b`.
+
+`docker compose up --build` starts the API with Postgres and Redis.
+
+## Deploy to Vercel
+
+```bash
+vercel deploy --prod
+```
+
+Add keys under Settings → Environment Variables. If you add your own `GEMINI_API_KEY`, every visitor spends it. Without Redis, the rate limit is per server process and will not stop a determined person, so set a spending limit at the provider or set `REDIS_URL`.
+
+## Use it from other tools
+
+- **MCP** (Claude, Cursor): add `https://truthlayer-quotes.vercel.app/mcp`. Tools: `check_quote`, `verify_text`.
+- **HTTP:** see `/docs`. Main routes are `POST /api/v1/quotes/check`, `/api/v1/evidence` and `/api/v1/verify`.
+- **Browser extension:** see [extension/README.md](extension/README.md).
+- **Mobile app:** set `EXPO_PUBLIC_API_URL`. It has no field for a personal key, so its server needs `GEMINI_API_KEY`.
+
+## Test
+
+```bash
+pytest
+python evals/run_quotes.py    # quote checker, no AI
+python evals/run_claims.py    # claim verdicts, uses your AI and search settings
+```
+
+The quote checker got 78 of 78 generated cases right and passed no altered or invented quotation as exact. The cases are simple changes to public-domain texts, so real misquotations may be harder.
+
+## More
+
+[Architecture](docs/ARCHITECTURE.md) · [Setup](docs/SETUP.md) · [API contract](docs/api-contract.md) · [Data handling](docs/data-handling.md)

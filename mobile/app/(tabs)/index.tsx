@@ -45,7 +45,10 @@ export default function HomeScreen() {
   const totalClaims = history.reduce((s, h) => s + (h.total_claims || 0), 0);
   const totalFalse = history.reduce((s, h) => s + (h.false || 0), 0);
   const avgTrust = history.length > 0
-    ? Math.round(history.reduce((s, h) => s + (h.trust_score || 0), 0) / history.length)
+    ? Math.round(
+        history.reduce((s, h) => s + (h.trust_score ?? 0), 0)
+        / Math.max(1, history.filter((h) => h.trust_score != null).length)
+      )
     : null;
 
   return (
@@ -162,7 +165,7 @@ function StatCard({ label, value, unit, color }: { label: string; value: string;
 
 function RecentItem({ item, onPress }: { item: VerificationResult; onPress: () => void }) {
   const score = item.trust_score;
-  const scoreConfig = score !== undefined ? TRUST_SCORE_CONFIG(score) : null;
+  const scoreConfig = score != null ? TRUST_SCORE_CONFIG(score) : null;
   const date = new Date(item.created_at).toLocaleDateString();
 
   return (
@@ -173,7 +176,7 @@ function RecentItem({ item, onPress }: { item: VerificationResult; onPress: () =
           {item.total_claims} claims · {item.false} false · {item.unverifiable} unverifiable
         </Text>
       </View>
-      {score !== undefined && scoreConfig && (
+      {score != null && scoreConfig && (
         <View style={[styles.recentScore, { borderColor: `${scoreConfig.color}40` }]}>
           <Text style={[styles.recentScoreText, { color: scoreConfig.color }]}>{score}</Text>
         </View>

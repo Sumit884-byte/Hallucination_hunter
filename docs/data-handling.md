@@ -10,6 +10,14 @@ text goes to our API over HTTPS, is checked with Gemini + Tavily, and the
 report comes back to the side panel. History is scoped to your random
 per-install key; only its hash is stored. Delete anything any time.
 
+## The public Vercel site
+
+It has no database, so it keeps no history. Text you check goes to Vercel, then
+to Google Gemini when claims are judged, and search queries go to Wikipedia or
+Tavily. Quote checks also fetch the page you name. A Gemini key you enter is
+sent with each check and is not stored by the server. The rest of this page
+describes a self-hosted server with a database.
+
 ## Data flow
 
 1. You click **Verify** (button, context menu, or shortcut) on an AI answer.
@@ -30,8 +38,8 @@ per-install key; only its hash is stored. Delete anything any time.
 
 ## Never
 
-No account required. No ad tracking. No sale of data. No fabricated
-citations — every verdict links the sources it used.
+No account required. No ad tracking. No sale of data. Every verdict
+shows the exact quotation it rests on; a verdict without one is dropped.
 
 ## Verify it yourself
 

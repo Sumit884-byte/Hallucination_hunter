@@ -467,3 +467,7 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: var(--text-muted);
 }
+
+/* Let the two-column buttons shrink instead of running off the popup. */
+.action-btn, .action-btn > * { min-width: 0; }
+.action-btn { overflow-wrap: anywhere; }

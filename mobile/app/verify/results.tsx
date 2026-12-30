@@ -23,7 +23,7 @@ export default function ResultsScreen() {
   const scoreAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
-    if (result?.trust_score !== undefined) {
+    if (result?.trust_score != null) {
       Animated.spring(scoreAnim, {
         toValue: result.trust_score,
         tension: 30,
@@ -46,14 +46,14 @@ export default function ResultsScreen() {
     );
   }
 
-  const trustConfig = result.trust_score !== undefined ? TRUST_SCORE_CONFIG(result.trust_score) : null;
+  const trustConfig = result.trust_score != null ? TRUST_SCORE_CONFIG(result.trust_score) : null;
 
   const filteredClaims = filter === 'all'
     ? result.claims
     : result.claims.filter((c) => c.verdict === filter);
 
   const handleShareResult = async () => {
-    const text = `Hallucination Hunter Results\n\nTrust Score: ${result.trust_score}/100\n✅ Verified: ${result.verified} | ❌ False: ${result.false} | ❓ Unverifiable: ${result.unverifiable}\n\nVerified with Hallucination Hunter`;
+    const text = `Hallucination Hunter Results\n\nTrust Score: ${result.trust_score != null ? `${result.trust_score}/100` : 'not enough evidence'}\n✅ Verified: ${result.verified} | ❌ False: ${result.false} | ❓ Unverifiable: ${result.unverifiable}\n\nVerified with Hallucination Hunter`;
     await Share.share({ message: text });
   };
 
@@ -69,7 +69,9 @@ export default function ResultsScreen() {
       <ScrollView showsVerticalScrollIndicator={false}>
         {/* Trust Score Header */}
         <View style={styles.scoreSection}>
-          <TrustScoreGauge score={result.trust_score ?? 0} size="lg" animate />
+          {result.trust_score != null
+            ? <TrustScoreGauge score={result.trust_score} size="lg" animate />
+            : <Text style={styles.trustLabel}>Not enough evidence for a score</Text>}
           {trustConfig && (
             <Text style={[styles.trustLabel, { color: trustConfig.color }]}>
               {trustConfig.label}

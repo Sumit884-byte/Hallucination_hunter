@@ -124,12 +124,10 @@
       const response = await chrome.runtime.sendMessage({
         type: 'VERIFY_TEXT',
         text: text,
-        mode: 'standard',
       });
 
       if (response.success) {
-        showToast('Verification complete! Check the side panel.', 'success');
-        chrome.runtime.sendMessage({ type: 'OPEN_SIDE_PANEL' });
+        showToast('Check finished. See the side panel.', 'success');
       } else {
         showToast(response.error || 'Verification failed', 'error');
       }

@@ -1,191 +1,95 @@
 // shared/api.ts - Backend API client for the extension
 import { VerifyRequest, VerificationResult, ProgressEvent, ExtensionSettings } from './types';
 
-const STORAGE_KEYS = {
-  SETTINGS: 'hh_settings',
-  GUEST_ID: 'hh_guest_id',
-  VERIFICATION_CACHE: 'hh_verification_cache',
-} as const;
+const SETTINGS_KEY = 'hh_settings';
+export const SITE_URL = 'https://truthlayer-quotes.vercel.app';
+export const DEFAULT_SETTINGS: ExtensionSettings = {
+  apiUrl: `${SITE_URL}/api/v1`,
+  apiKey: '',
+  llmKey: '',
+  defaultMode: 'quick',
+  autoOpenSidePanel: true,
+  showNotifications: true,
+  verifyPageEnabled: true,
+};
 
-const DEFAULT_API_URL = 'https://api.truthlayer.example.com/api/v1';
+export class APIError extends Error {}
+
+export const getErrorMessage = (error: unknown): string => {
+  if (error instanceof TypeError) return 'Could not reach the checker. Check your connection and the API address in Settings.';
+  return error instanceof Error ? error.message : 'An unexpected error occurred.';
+};
 
 async function getSettings(): Promise<ExtensionSettings> {
-  const result = await chrome.storage.sync.get(STORAGE_KEYS.SETTINGS);
-  return result[STORAGE_KEYS.SETTINGS] || {
-    apiUrl: DEFAULT_API_URL,
-    apiKey: '',
-    defaultMode: 'standard',
-    autoOpenSidePanel: true,
-    showNotifications: true,
-  };
+  // Local, not sync: keys stay on this device.
+  const stored = await chrome.storage.local.get(SETTINGS_KEY);
+  return { ...DEFAULT_SETTINGS, ...stored[SETTINGS_KEY] };
 }
 
-async function saveSettings(settings: Partial<ExtensionSettings>): Promise<void> {
-  const current = await getSettings();
-  await chrome.storage.sync.set({ [STORAGE_KEYS.SETTINGS]: { ...current, ...settings } });
-}
-
-async function getGuestId(): Promise<string> {
-  const result = await chrome.storage.local.get(STORAGE_KEYS.GUEST_ID);
-  if (result[STORAGE_KEYS.GUEST_ID]) {
-    return result[STORAGE_KEYS.GUEST_ID];
-  }
-  const guestId = `ext_${Date.now()}_${Math.random().toString(36).slice(2)}`;
-  await chrome.storage.local.set({ [STORAGE_KEYS.GUEST_ID]: guestId });
-  return guestId;
-}
-
-function getApiUrl(): string {
-  return new URL('/', DEFAULT_API_URL).origin + '/api/v1';
-}
-
-async function makeRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
+async function send(path: string, init: RequestInit = {}): Promise<Response> {
   const settings = await getSettings();
-  const baseUrl = settings.apiUrl || DEFAULT_API_URL;
-  const url = `${baseUrl}${path}`;
-
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...options.headers as Record<string, string>,
-  };
-
-  if (settings.apiKey) {
-    headers['X-API-Key'] = settings.apiKey;
-  }
-
-  const guestId = await getGuestId();
-  headers['X-Guest-ID'] = guestId;
-
-  const response = await fetch(url, {
-    ...options,
-    headers,
-  });
-
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (settings.apiKey) headers['X-API-Key'] = settings.apiKey;
+  if (settings.llmKey) headers['X-LLM-Key'] = settings.llmKey;
+  const response = await fetch(`${settings.apiUrl.replace(/\/+$/, '')}${path}`, { ...init, headers });
   if (!response.ok) {
-    const error = await response.json().catch(() => ({ detail: 'Request failed' }));
-    throw new APIError(error.detail || `HTTP ${response.status}`, response.status);
+    const body = await response.json().catch(() => ({}));
+    throw new APIError(typeof body.detail === 'string' ? body.detail : `The check failed (${response.status}).`);
   }
-
-  return response.json();
+  return response;
 }
 
 export const api = {
-  async verify(request: VerifyRequest): Promise<VerificationResult> {
-    const settings = await getSettings();
-    return makeRequest<VerificationResult>('/verify', {
-      method: 'POST',
-      body: JSON.stringify({ ...request, guest_id: await getGuestId(), mode: request.mode || settings.defaultMode }),
-    });
+  getSettings,
+  async saveSettings(changes: Partial<ExtensionSettings>): Promise<void> {
+    await chrome.storage.local.set({ [SETTINGS_KEY]: { ...(await getSettings()), ...changes } });
   },
-
-  async getHistory(page = 1, pageSize = 20): Promise<{ items: VerificationResult[]; total: number }> {
-    return makeRequest(`/history?page=${page}&page_size=${pageSize}`);
-  },
-
-  async getHistoryItem(id: string): Promise<VerificationResult> {
-    return makeRequest(`/history/${id}`);
-  },
-
-  async deleteHistoryItem(id: string): Promise<void> {
-    await makeRequest(`/history/${id}`, { method: 'DELETE' });
-  },
-
   async health(): Promise<Record<string, string>> {
-    return makeRequest('/health');
+    return (await send('/health')).json();
   },
 
-  getStreamUrl(): string {
-    return `${DEFAULT_API_URL}/verify/stream`;
-  },
-
-  getBaseUrl(): string {
-    return DEFAULT_API_URL.replace('/api/v1', '');
-  },
-
-  async getSettings(): Promise<ExtensionSettings> {
-    return getSettings();
-  },
-
-  async saveSettings(settings: Partial<ExtensionSettings>): Promise<void> {
-    return saveSettings(settings);
-  },
-};
-
-// SSE Streaming for real-time progress
-export async function verifyWithStream(
-  request: VerifyRequest,
-  onProgress: (event: ProgressEvent) => void,
-  signal?: AbortSignal
-): Promise<void> {
-  const settings = await getSettings();
-  const baseUrl = settings.apiUrl || DEFAULT_API_URL;
-  const url = `${baseUrl}/verify/stream`;
-
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-
-  if (settings.apiKey) {
-    headers['X-API-Key'] = settings.apiKey;
-  }
-
-  const guestId = await getGuestId();
-  headers['X-Guest-ID'] = guestId;
-
-  const response = await fetch(url, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ ...request, guest_id: guestId, mode: request.mode || settings.defaultMode }),
-    signal,
-  });
-
-  if (!response.ok) {
-    throw new APIError(`Stream failed: ${response.status}`, response.status);
-  }
-
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error('No response body');
-
-  const decoder = new TextDecoder();
-  let buffer = '';
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split('\n');
-    buffer = lines.pop() || '';
-
-    for (const line of lines) {
-      if (line.startsWith('data: ')) {
-        try {
-          const data = JSON.parse(line.slice(6)) as ProgressEvent;
-          onProgress(data);
-        } catch {
-          // Skip malformed SSE events
-        }
+  /** Verify text, reporting progress, and return the finished report. */
+  async verify(request: VerifyRequest, onProgress: (e: ProgressEvent) => void): Promise<VerificationResult> {
+    const response = await send('/verify/stream', { method: 'POST', body: JSON.stringify(request) });
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) throw new APIError('The check stopped early. Try a shorter text.');
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue;
+        const event = JSON.parse(line.slice(6)) as ProgressEvent;
+        if (event.event === 'error') throw new APIError(String(event.data.message || 'The check failed.'));
+        if (event.event === 'complete') return toResult(event.data as any);
+        onProgress(event);
       }
     }
-  }
-}
-
-export class APIError extends Error {
-  constructor(
-    message: string,
-    public statusCode?: number
-  ) {
-    super(message);
-    this.name = 'APIError';
-  }
-}
-
-export const isNetworkError = (error: unknown): boolean =>
-  error instanceof TypeError && error.message.includes('fetch');
-
-export const getErrorMessage = (error: unknown): string => {
-  if (error instanceof APIError) return error.message;
-  if (isNetworkError(error)) return 'No internet connection. Verification requires an internet connection to retrieve evidence.';
-  if (error instanceof Error) return error.message;
-  return 'An unexpected error occurred.';
+  },
 };
+
+/** The stream sends the agent's own report; give it the shape of the REST reply. */
+function toResult(report: any): VerificationResult {
+  return {
+    ...report,
+    verification_id: crypto.randomUUID(),
+    status: 'complete',
+    trust_score: report.trust_score ?? undefined,
+    created_at: new Date().toISOString(),
+    claims: (report.claims || []).map((c: any, i: number) => ({
+      id: c.id || `claim_${i}`, claim_index: i, text: c.text, claim_type: c.type, importance: c.importance,
+      verdict: c.verdict, confidence: c.confidence, severity: c.severity, reasoning: c.reasoning,
+      correction: c.correction || undefined, correction_evidence: c.correction_evidence || undefined,
+      evidence: (c.sources || []).slice(0, 4).map((s: any, j: number) => ({
+        id: `${i}_${j}`, snippet: s.quote || String(s.content || '').slice(0, 400), quoted: Boolean(s.quote), stance: s.stance,
+        source: {
+          id: s.url, url: s.url, title: s.title, quality_score: s.quality_score,
+          quality_reasons: s.quality_reasons, source_type: s.source_type,
+        },
+      })),
+    })),
+  };
+}

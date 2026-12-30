@@ -91,9 +91,9 @@ User Input (text / share / screenshot / document)
     │          │                            │
     │          ▼                            │
     │  [Claim Verification]                 │
-    │  LLM receives: claim + top evidence   │
-    │  Returns: SUPPORTED/CONTRADICTED/     │
-    │           INSUFFICIENT                │
+    │  LLM returns verdict + copied quotes  │
+    │  Code finds each quote in the source  │
+    │  No real quote → UNVERIFIABLE         │
     │          │                            │
     │          ▼                            │
     │  [Confidence Scoring]                 │
@@ -124,7 +124,18 @@ User Input (text / share / screenshot / document)
 ## Key Design Decisions
 
 ### Evidence-Only Verification
-The LLM verifier is explicitly instructed to base verdicts **only** on retrieved evidence snippets. It cannot use its internal training data as evidence. This prevents hallucinated citations.
+The LLM verifier is explicitly instructed to base verdicts **only** on retrieved evidence snippets. Instructions alone do not guarantee that, so the model must also copy the sentence it relied on, and `agent/tools/quotes.py` looks for that sentence in the retrieved text. A `VERIFIED` or `FALSE` verdict without a matching quotation becomes `UNVERIFIABLE`.
+
+This rules out invented quotations. It does not rule out a wrong reading of a real one, and a source can itself be wrong.
+
+### Copied articles count once
+Sources with largely the same text, or from the same site, count as one. One publisher alone caps the evidence strength at 75.
+
+### Exact quote check
+`POST /api/v1/quotes/check` compares a quotation with a page, PDF or pasted text and returns `EXACT`, `ALTERED`, `NOT_FOUND` or `SOURCE_UNREACHABLE`. It uses no AI. Pages are fetched by `page_fetcher.py`, which connects only to public addresses and rechecks each redirect.
+
+### Runs without storage
+With `DATABASE_URL` and `REDIS_URL` empty the server keeps nothing: history is empty, and rate limits are counted per server process. The Vercel deployment runs this way.
 
 ### Three-State Verdict System
 `VERIFIED` / `FALSE` / `UNVERIFIABLE` — preserves uncertainty instead of forcing binary classification. If evidence is insufficient, the claim is `UNVERIFIABLE`, not guessed.
@@ -160,5 +171,5 @@ No account required. A random `guest_id` is stored locally. All history is local
 The backend is intentionally decoupled from the mobile app. The same API powers:
 - Android mobile app
 - Future iOS app
-- Future Chrome extension
+- Web app (`public/`), browser extension and MCP clients (`/mcp`)
 - External AI agents (`POST /api/v1/agent/verify`)

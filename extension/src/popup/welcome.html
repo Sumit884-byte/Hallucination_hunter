@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Welcome to Hallucination Hunter</title>
-  <link rel="stylesheet" href="../assets/styles/welcome.css">
+  <link rel="stylesheet" href="../../assets/styles/welcome.css">
 </head>
 <body>
   <div class="welcome-container">
@@ -90,17 +90,11 @@
       </button>
 
       <p class="footer-note">
-        By continuing, you agree to our <a href="https://truthlayer.example.com/privacy" target="_blank">Privacy Policy</a>
+        Text you check is sent to the checker, which searches the web for evidence.
       </p>
     </div>
   </div>
 
-  <script>
-    document.getElementById('get-started-btn').addEventListener('click', () => {
-      // Close welcome tab and open side panel
-      chrome.runtime.sendMessage({ type: 'OPEN_SIDE_PANEL' });
-      window.close();
-    });
-  </script>
+  <script src="welcome.js"></script>
 </body>
 </html>

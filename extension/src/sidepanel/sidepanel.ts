@@ -1,7 +1,7 @@
 // sidepanel/sidepanel.ts - Side Panel Main Entry Point
-import { api } from '../shared/api';
+import { api, DEFAULT_SETTINGS, getErrorMessage, SITE_URL } from '../shared/api';
 import { storage } from '../shared/storage';
-import { VerificationResult, Claim, Verdict, VerificationStatus, ExtensionSettings } from '../shared/types';
+import { VerificationResult, Claim, Verdict, ExtensionSettings } from '../shared/types';
 
 // ─── State ──────────────────────────────────────────────────────────
 interface SidePanelState {
@@ -16,13 +16,7 @@ let state: SidePanelState = {
   currentView: 'empty',
   currentResult: null,
   history: [],
-  settings: {
-    apiUrl: 'https://api.truthlayer.example.com/api/v1',
-    apiKey: '',
-    defaultMode: 'standard',
-    autoOpenSidePanel: true,
-    showNotifications: true,
-  },
+  settings: DEFAULT_SETTINGS,
   filter: 'all',
 };
 
@@ -49,12 +43,13 @@ const elements = {
   historyEmpty: document.getElementById('history-empty')!,
   settingsForm: document.getElementById('settings-form') as HTMLFormElement,
   apiUrlInput: document.getElementById('api-url') as HTMLInputElement,
+  llmKeyInput: document.getElementById('llm-key') as HTMLInputElement,
   apiKeyInput: document.getElementById('api-key') as HTMLInputElement,
   defaultModeSelect: document.getElementById('default-mode') as HTMLSelectElement,
   autoOpenPanelCheckbox: document.getElementById('auto-open-panel') as HTMLInputElement,
   showNotificationsCheckbox: document.getElementById('show-notifications') as HTMLInputElement,
   verifyPageEnabledCheckbox: document.getElementById('verify-page-enabled') as HTMLInputElement,
-  testConnectionBtn: document.getElementById('test-connection-btn')!,
+  testConnectionBtn: document.getElementById('test-connection-btn') as HTMLButtonElement,
   openDashboardBtn: document.getElementById('open-dashboard-btn')!,
   settingsBtn: document.getElementById('settings-btn')!,
   historyBtn: document.getElementById('history-btn')!,
@@ -71,9 +66,9 @@ const STAGES = [
 ];
 
 const VERDICT_CONFIG: Record<Verdict, { color: string; bg: string; border: string; label: string; icon: string }> = {
-  VERIFIED: { color: '#10B981', bg: '#ECFDF5', border: '#10B981', label: 'Verified', icon: '✓' },
-  FALSE: { color: '#EF4444', bg: '#FEF2F2', border: '#EF4444', label: 'False', icon: '✗' },
-  UNVERIFIABLE: { color: '#F59E0B', bg: '#FFFBEB', border: '#F59E0B', label: 'Unverifiable', icon: '?' },
+  VERIFIED: { color: '#10B981', bg: '#ECFDF5', border: '#10B981', label: 'Supported', icon: '✓' },
+  FALSE: { color: '#EF4444', bg: '#FEF2F2', border: '#EF4444', label: 'Contradicted', icon: '✗' },
+  UNVERIFIABLE: { color: '#F59E0B', bg: '#FFFBEB', border: '#F59E0B', label: 'Not enough evidence', icon: '?' },
 };
 
 const TRUST_SCORE_CONFIG = (score: number) => {
@@ -104,9 +99,10 @@ async function loadSettings(): Promise<void> {
   state.settings = await api.getSettings();
   // Update form inputs
   elements.apiUrlInput.value = state.settings.apiUrl || '';
+  elements.llmKeyInput.value = state.settings.llmKey || '';
   elements.apiKeyInput.value = state.settings.apiKey || '';
   elements.defaultModeSelect.value = state.settings.defaultMode || 'standard';
-  elements.autoOpenPanelCheckbox.checked = state.settings.autoOpenPanel ?? true;
+  elements.autoOpenPanelCheckbox.checked = state.settings.autoOpenSidePanel ?? true;
   elements.showNotificationsCheckbox.checked = state.settings.showNotifications ?? true;
   elements.verifyPageEnabledCheckbox.checked = state.settings.verifyPageEnabled ?? true;
 }
@@ -128,7 +124,7 @@ function setupEventListeners(): void {
 
   // Filter tabs
   elements.filterTabs.addEventListener('click', (e) => {
-    const tab = e.target.closest('.filter-tab') as HTMLButtonElement;
+    const tab = (e.target as HTMLElement).closest('.filter-tab') as HTMLButtonElement;
     if (tab) {
       state.filter = tab.dataset.filter as any;
       renderResults();
@@ -137,7 +133,7 @@ function setupEventListeners(): void {
 
   // Claims list delegation
   elements.claimsList.addEventListener('click', (e) => {
-    const claimCard = e.target.closest('.claim-card');
+    const claimCard = (e.target as HTMLElement).closest<HTMLElement>('.claim-card');
     if (claimCard) {
       const claimId = claimCard.dataset.claimId;
       if (claimId && state.currentResult) {
@@ -151,8 +147,8 @@ function setupEventListeners(): void {
 
   // History list delegation
   elements.historyList.addEventListener('click', (e) => {
-    const item = e.target.closest('.history-item');
-    if (item && !e.target.closest('.delete-btn')) {
+    const item = (e.target as HTMLElement).closest<HTMLElement>('.history-item');
+    if (item && !(e.target as HTMLElement).closest('.delete-btn')) {
       const id = item.dataset.verificationId;
       if (id) {
         const result = state.history.find(h => h.verification_id === id);
@@ -162,7 +158,7 @@ function setupEventListeners(): void {
       }
     }
 
-    const deleteBtn = e.target.closest('.delete-btn');
+    const deleteBtn = (e.target as HTMLElement).closest<HTMLElement>('.delete-btn');
     if (deleteBtn) {
       const id = deleteBtn.dataset.verificationId;
       if (id) {
@@ -173,21 +169,35 @@ function setupEventListeners(): void {
 }
 
 function setupMessageListener(): void {
-  chrome.runtime.onMessage.addListener((message) => {
-    switch (message.type) {
-      case 'VERIFICATION_PROGRESS':
-        handleVerificationProgress(message.event);
-        break;
-      case 'VERIFICATION_COMPLETE':
-        handleVerificationComplete(message.result);
-        break;
-    }
+  chrome.storage.session.onChanged.addListener((changes) => {
+    if (changes.hh_current?.newValue) applyCurrent(changes.hh_current.newValue);
   });
 }
 
-function checkForPendingVerification(): void {
-  // Check if there's a verification in progress from the background script
-  chrome.runtime.sendMessage({ type: 'PING' }).catch(() => {});
+/** Show whatever the background worker is doing, even if it began before this panel opened. */
+async function checkForPendingVerification(): Promise<void> {
+  const { hh_current } = await chrome.storage.session.get('hh_current');
+  if (hh_current) applyCurrent(hh_current);
+}
+
+function applyCurrent(current: any): void {
+  if (current.status === 'loading') {
+    if (state.currentView !== 'loading') {
+      elements.loadingMessage.textContent = 'Splitting the text into claims...';
+      updateProgressStages('extracting_claims');
+      switchView('loading');
+    }
+    if (current.event) handleVerificationProgress(current.event);
+  } else if (current.status === 'complete') {
+    loadHistory();
+    state.filter = 'all';
+    showResult(current.result);
+  } else if (current.status === 'settings') {
+    switchView('settings');
+  } else if (current.status === 'error') {
+    if (state.currentView === 'loading') switchView('empty');
+    showToast(current.message, true);
+  }
 }
 
 // ─── View Management ────────────────────────────────────────────────
@@ -249,9 +259,6 @@ function handleVerificationProgress(event: any): void {
     case 'complete':
       // Will be handled by VERIFICATION_COMPLETE message
       break;
-    case 'error':
-      showError(data.message || 'Verification failed');
-      break;
   }
 }
 
@@ -280,11 +287,6 @@ function showError(message: string): void {
 }
 
 // ─── Results Rendering ──────────────────────────────────────────────
-function handleVerificationComplete(result: VerificationResult): void {
-  state.currentResult = result;
-  showResult(result);
-}
-
 function showResult(result: VerificationResult): void {
   state.currentResult = result;
   switchView('results');
@@ -294,16 +296,18 @@ function renderResults(): void {
   if (!state.currentResult) return;
 
   const result = state.currentResult;
-  const config = TRUST_SCORE_CONFIG(result.trust_score ?? 0);
+  const config = result.trust_score == null
+    ? { label: result.total_claims ? 'Not enough evidence to score' : 'No checkable claims', color: '#6B7280' }
+    : TRUST_SCORE_CONFIG(result.trust_score);
 
   // Trust Score Gauge
-  renderTrustScoreGauge(result.trust_score ?? 0, config.color);
+  renderTrustScoreGauge(result.trust_score ?? null, config.color);
   elements.trustScoreLabel.textContent = config.label;
   elements.trustScoreLabel.style.color = config.color;
 
   // Meta
   elements.verificationTime.textContent = `${(result.processing_time_ms ?? 0) / 1000}s`;
-  elements.claimCount.textContent = `${result.total_claims} claims`;
+  elements.claimCount.textContent = `${result.total_claims} claims${result.skipped_claims ? `, ${result.skipped_claims} not checked` : ''}`;
 
   // Breakdown pills
   elements.breakdownPills.innerHTML = `
@@ -333,10 +337,10 @@ function renderResults(): void {
   }
 }
 
-function renderTrustScoreGauge(score: number, color: string): void {
+function renderTrustScoreGauge(score: number | null, color: string): void {
   const radius = 50;
   const circumference = 2 * Math.PI * radius;
-  const offset = circumference - (score / 100) * circumference;
+  const offset = circumference - ((score ?? 0) / 100) * circumference;
 
   elements.trustScoreGauge.innerHTML = `
     <svg width="120" height="120" class="gauge-svg">
@@ -357,7 +361,7 @@ function renderTrustScoreGauge(score: number, color: string): void {
         class="gauge-progress"
         style="transform: rotate(-90deg); transform-origin: 60px 60px;"
       />
-      <text x="60" y="68" text-anchor="middle" class="gauge-text" fill="${color}" font-size="28" font-weight="800">${score}</text>
+      <text x="60" y="68" text-anchor="middle" class="gauge-text" fill="${color}" font-size="28" font-weight="800">${score ?? "—"}</text>
       <text x="60" y="90" text-anchor="middle" class="gauge-subtext" fill="#9CA3AF" font-size="10">/100</text>
     </svg>
   `;
@@ -371,7 +375,7 @@ function renderClaims(): void {
     : state.currentResult.claims.filter(c => c.verdict === state.filter);
 
   // Update filter tab counts
-  document.querySelectorAll('.filter-tab').forEach(tab => {
+  document.querySelectorAll<HTMLElement>('.filter-tab').forEach(tab => {
     const filter = tab.dataset.filter;
     let count = 0;
     if (filter === 'all') count = state.currentResult!.total_claims;
@@ -397,12 +401,12 @@ function renderClaimCard(claim: Claim): string {
   const verdictConfig = claim.verdict ? VERDICT_CONFIG[claim.verdict] : { color: '#9CA3AF', bg: '#F3F4F6', border: '#D1D5DB', label: '—', icon: '—' };
   const confidence = claim.confidence ?? 0;
   const confidenceColor = confidence >= 80 ? '#10B981' : confidence >= 50 ? '#F59E0B' : '#EF4444';
-  const hasEvidence = claim.evidence && claim.evidence.length > 0;
-  const evidencePreview = hasEvidence ? claim.evidence[0].snippet.slice(0, 120) + '...' : null;
+  const first = claim.evidence?.find(e => e.quoted);
+  const evidencePreview = first ? first.snippet.slice(0, 220) + (first.snippet.length > 220 ? '…' : '') : null;
   const sourceCount = claim.evidence?.length ?? 0;
 
   return `
-    <div class="claim-card" data-claim-id="${claim.id}">
+    <div class="claim-card" data-claim-id="${escapeHtml(claim.id)}">
       <div class="claim-header">
         ${claim.verdict ? `
           <div class="verdict-badge" style="background: ${verdictConfig.bg}; border-color: ${verdictConfig.border}; color: ${verdictConfig.color};">
@@ -412,10 +416,10 @@ function renderClaimCard(claim: Claim): string {
         ` : ''}
         ${claim.severity && claim.verdict !== 'VERIFIED' ? `
           <div class="severity-badge" style="background: ${SEVERITY_CONFIG[claim.severity]?.bg}; color: ${SEVERITY_CONFIG[claim.severity]?.color};">
-            ${claim.severity}
+            ${escapeHtml(claim.severity)}
           </div>
         ` : ''}
-        <span class="confidence" style="color: ${confidenceColor};">${confidence}%</span>
+        <span class="confidence" style="color: ${confidenceColor};">evidence strength ${confidence}/100</span>
       </div>
       <p class="claim-text">${escapeHtml(claim.text)}</p>
       ${evidencePreview ? `
@@ -432,7 +436,7 @@ function renderClaimCard(claim: Claim): string {
       ` : ''}
       <div class="claim-footer">
         <div class="claim-meta">
-          <span class="claim-type">${(claim.claim_type ?? 'general').replace(/_/g, ' ').toUpperCase()}</span>
+          <span class="claim-type">${escapeHtml((claim.claim_type ?? 'general').replace(/_/g, ' ').toUpperCase())}</span>
           ${sourceCount > 0 ? `<span class="source-count">${sourceCount} source${sourceCount !== 1 ? 's' : ''}</span>` : ''}
         </div>
         <button class="detail-btn">Details →</button>
@@ -442,9 +446,8 @@ function renderClaimCard(claim: Claim): string {
 }
 
 function openClaimDetail(claim: Claim): void {
-  // Open in new tab with detail view
-  const url = chrome.runtime.getURL(`src/sidepanel/claim-detail.html?claim=${encodeURIComponent(JSON.stringify(claim))}`);
-  chrome.tabs.create({ url });
+  chrome.storage.session.set({ hh_claim: claim }).then(() =>
+    chrome.tabs.create({ url: chrome.runtime.getURL('src/sidepanel/claim-detail.html') }));
 }
 
 // ─── History Rendering ──────────────────────────────────────────────
@@ -461,13 +464,13 @@ function renderHistory(): void {
 
 function renderHistoryItem(item: VerificationResult): string {
   const score = item.trust_score;
-  const scoreConfig = score !== undefined ? TRUST_SCORE_CONFIG(score) : null;
+  const scoreConfig = score != null ? TRUST_SCORE_CONFIG(score) : null;
   const date = new Date(item.created_at);
 
   return `
     <div class="history-item" data-verification-id="${item.verification_id}">
       <div class="history-score" style="border-color: ${scoreConfig ? `${scoreConfig.color}40` : 'var(--border-color)'};">
-        ${score !== undefined ? `<span style="color: ${scoreConfig!.color}">${score}</span>` : '—'}
+        ${score != null ? `<span style="color: ${scoreConfig!.color}">${score}</span>` : '—'}
       </div>
       <div class="history-info">
         <div class="history-date">${date.toLocaleDateString()} ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
@@ -503,7 +506,8 @@ async function handleSettingsSubmit(e: Event): Promise<void> {
 
   const settings: Partial<ExtensionSettings> = {
     apiUrl: elements.apiUrlInput.value.trim(),
-    apiKey: elements.apiKeyInput.value.trim() || undefined,
+    apiKey: elements.apiKeyInput.value.trim(),
+    llmKey: elements.llmKeyInput.value.trim(),
     defaultMode: elements.defaultModeSelect.value as any,
     autoOpenSidePanel: elements.autoOpenPanelCheckbox.checked,
     showNotifications: elements.showNotificationsCheckbox.checked,
@@ -523,7 +527,7 @@ async function handleTestConnection(): Promise<void> {
   try {
     const health = await api.health();
     if (health.status === 'ok') {
-      showToast(`Connected! LLM: ${health.llm}, Search: ${health.search}`);
+      showToast(`Connected. AI: ${health.llm === 'configured' || state.settings.llmKey ? 'ready' : 'add a Gemini key'}, Search: ${health.search}`);
     } else {
       showToast('Connection failed: ' + health.status, true);
     }
@@ -536,19 +540,12 @@ async function handleTestConnection(): Promise<void> {
 }
 
 function handleOpenDashboard(): void {
-  chrome.tabs.create({ url: state.settings.apiUrl.replace('/api/v1', '') });
+  chrome.tabs.create({ url: SITE_URL });
 }
 
 // ─── Helpers ────────────────────────────────────────────────────────
 function escapeHtml(text: string): string {
-  const div = document.createElement('div');
-  div.textContent = text;
-  return div.innerHTML;
-}
-
-function getErrorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  return 'An unexpected error occurred.';
+  return String(text ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 }
 
 function showToast(message: string, isError = false): void {

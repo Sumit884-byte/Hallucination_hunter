@@ -23,8 +23,10 @@ source_ranker = SourceRanker()
 
 async def _wikipedia(queries: List[str]) -> List[Dict[str, Any]]:
     record_search(0)  # free
+    # The first query is the most specific, the last is the neutral one.
+    picked = list(dict.fromkeys([queries[0], queries[-1]])) if queries else []
     rounds = await asyncio.gather(
-        *[wikipedia_client.search(q) for q in queries[:2]], return_exceptions=True
+        *[wikipedia_client.search(q) for q in picked], return_exceptions=True
     )
     if rounds and all(isinstance(r, Exception) for r in rounds):
         raise rounds[0]

@@ -2,10 +2,9 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { VerifyRequest, VerificationResult, HistoryItem, ProgressEvent } from '../types';
 
-// Change this to your backend URL
-const BASE_URL = __DEV__
-  ? 'http://10.0.2.2:8000'   // Android emulator → localhost
-  : 'https://your-production-api.com';
+// Set EXPO_PUBLIC_API_URL to use your own backend. An Android emulator reaches
+// a server on your computer at http://10.0.2.2:8000.
+const BASE_URL = process.env.EXPO_PUBLIC_API_URL || 'https://truthlayer-quotes.vercel.app';
 
 const API_BASE = `${BASE_URL}/api/v1`;
 

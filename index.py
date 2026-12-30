@@ -10,6 +10,10 @@ if os.environ.get("VERCEL"):
     # Vercel sets x-real-ip itself, so it is safe to rate-limit by it.
     os.environ.setdefault("TRUST_PROXY_HEADERS", "true")
     os.environ.setdefault("APP_ENV", "production")
+    # Finish with a clear message before Vercel's 120 s limit (vercel.json) cuts in.
+    os.environ.setdefault("AGENT_TIMEOUT_SECONDS", "105")
+    os.environ.setdefault("CLAIM_TIMEOUT_SECONDS", "80")
+    os.environ.setdefault("LLM_TIMEOUT_SECONDS", "45")
 
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 

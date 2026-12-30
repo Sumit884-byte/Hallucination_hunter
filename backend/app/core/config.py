@@ -22,6 +22,10 @@ class Settings(BaseSettings):
 
     # Search
     TAVILY_API_KEY: str = ""
+    # Without a search key, evidence comes from Wikipedia. Its operators ask for
+    # a User-Agent with contact details; set your own when you host this.
+    WIKIPEDIA_USER_AGENT: str = "TruthLayer/2.0 (claim verification)"
+    WIKIPEDIA_MAX_WAIT_SECONDS: int = 12
 
     # Database
     # Empty = run without storage: checks work, nothing is saved.

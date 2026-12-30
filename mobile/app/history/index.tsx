@@ -162,13 +162,13 @@ function HistoryCard({
   onDelete: () => void;
 }) {
   const score = item.trust_score;
-  const scoreConfig = score !== undefined ? TRUST_SCORE_CONFIG(score) : null;
+  const scoreConfig = score != null ? TRUST_SCORE_CONFIG(score) : null;
   const date = new Date(item.created_at);
 
   return (
     <TouchableOpacity style={styles.card} onPress={onPress} activeOpacity={0.8}>
       <View style={styles.cardLeft}>
-        {score !== undefined && scoreConfig ? (
+        {score != null && scoreConfig ? (
           <View style={[styles.scoreBadge, { borderColor: `${scoreConfig.color}40` }]}>
             <Text style={[styles.scoreText, { color: scoreConfig.color }]}>{score}</Text>
           </View>

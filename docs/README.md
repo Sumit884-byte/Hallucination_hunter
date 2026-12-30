@@ -11,8 +11,9 @@
 ```
 AI Response
 → Claim Extraction        (split into individual claims)
-→ Evidence Retrieval      (real web search via Tavily)
+→ Evidence Retrieval      (web search via Tavily, or Wikipedia without a key)
 → Claim Verification      (LLM verifies using ONLY retrieved evidence)
+→ Quote Check             (code finds the quoted evidence word for word, or the verdict is dropped)
 → Confidence Scoring      (source quality, count, agreement)
 → Trust Score             (weighted by importance + severity)
 → VERIFIED / FALSE / UNVERIFIABLE per claim
@@ -25,7 +26,9 @@ AI Response
 |---------|--------|
 | Paste AI response | ✅ |
 | Share-to-Verify (Android) | ✅ |
-| Screenshot OCR | ✅ |
+| Screenshot OCR | ✅ self-hosted only |
+| Exact quote check (no AI) | ✅ |
+| Web app and MCP server | ✅ |
 | Document upload (PDF/DOCX/TXT) | ✅ |
 | Claim extraction | ✅ |
 | Real evidence retrieval (Tavily) | ✅ |
@@ -47,8 +50,8 @@ AI Response
 |-------|-----------|
 | Mobile | React Native + Expo (TypeScript) |
 | Backend | Python FastAPI |
-| AI / LLM | Google Gemini 1.5 Flash |
-| Evidence | Tavily Search API |
+| AI / LLM | Google Gemini (`GEMINI_MODEL`), or any OpenAI-compatible server |
+| Evidence | Tavily Search API, or Wikipedia without a key |
 | Database | PostgreSQL |
 | Cache | Redis |
 | OCR | Tesseract (pytesseract) |
@@ -92,7 +95,7 @@ hallucination-hunter/
 └── docs/            # Documentation
 ```
 
-## API Keys Required
+## API Keys (optional for quote checks)
 
 1. **Gemini API** (free tier): https://aistudio.google.com
 2. **Tavily Search API** (free tier: 1000 searches/month): https://tavily.com
@@ -105,4 +108,4 @@ hallucination-hunter/
 
 ## License
 
-MIT
+The original repository has no licence file, so reuse rights are not settled.

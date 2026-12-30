@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Hallucination Hunter</title>
-  <link rel="stylesheet" href="../assets/styles/sidepanel.css">
+  <link rel="stylesheet" href="../../assets/styles/sidepanel.css">
 </head>
 <body>
   <div id="app">
@@ -62,9 +62,9 @@
 
         <div class="filter-tabs" id="filter-tabs">
           <button class="filter-tab active" data-filter="all">All</button>
-          <button class="filter-tab" data-filter="VERIFIED">✅ Verified</button>
-          <button class="filter-tab" data-filter="FALSE">❌ False</button>
-          <button class="filter-tab" data-filter="UNVERIFIABLE">❓ Unverifiable</button>
+          <button class="filter-tab" data-filter="VERIFIED">Supported</button>
+          <button class="filter-tab" data-filter="FALSE">Contradicted</button>
+          <button class="filter-tab" data-filter="UNVERIFIABLE">Not enough evidence</button>
         </div>
 
         <div class="claims-list" id="claims-list"></div>
@@ -97,13 +97,18 @@
         <form id="settings-form" class="settings-form">
           <div class="setting-group">
             <label for="api-url">API URL</label>
-            <input type="url" id="api-url" placeholder="https://api.truthlayer.example.com/api/v1" required>
+            <input type="url" id="api-url" placeholder="https://truthlayer-quotes.vercel.app/api/v1" required>
             <small>Your backend API endpoint</small>
           </div>
           <div class="setting-group">
-            <label for="api-key">API Key (optional)</label>
+            <label for="llm-key">Gemini API key</label>
+            <input type="password" id="llm-key" autocomplete="off">
+            <small>Needed unless the server has its own. Kept on this device and sent with each check.</small>
+          </div>
+          <div class="setting-group">
+            <label for="api-key">Server access key (optional)</label>
             <input type="password" id="api-key" placeholder="tl_..." autocomplete="new-password">
-            <small>Per-install API key from the backend</small>
+            <small>Only for servers that require one</small>
           </div>
           <div class="setting-group">
             <label for="default-mode">Default Mode</label>
@@ -143,14 +148,12 @@
 
     <!-- Footer -->
     <footer class="footer">
-      <a href="https://truthlayer.example.com/privacy" target="_blank">Privacy</a>
+      <a href="https://github.com/Sumit884-byte/Hallucination_hunter#readme" target="_blank">Docs</a>
       <span>•</span>
-      <a href="https://truthlayer.example.com/docs" target="_blank">Docs</a>
-      <span>•</span>
-      <span class="version">v1.0.0</span>
+      <span class="version">v2.0.0</span>
     </footer>
   </div>
 
-  <script type="module" src="sidepanel.js"></script>
+  <script src="sidepanel.js"></script>
 </body>
 </html>

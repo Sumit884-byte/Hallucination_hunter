@@ -20,6 +20,8 @@ export interface Source {
 export interface Evidence {
   id: string;
   snippet: string;
+  quoted?: boolean;
+  stance?: string | null;
   relevance_score?: number;
   supports_claim?: boolean;
   source: Source;
@@ -49,6 +51,7 @@ export interface VerificationResult {
   false: number;
   unverifiable: number;
   claims: Claim[];
+  skipped_claims?: number;
   verified_answer?: string;
   processing_time_ms?: number;
   created_at: string;
@@ -70,9 +73,11 @@ export interface ProgressEvent {
 export interface ExtensionSettings {
   apiUrl: string;
   apiKey: string;
+  llmKey: string;
   defaultMode: VerificationMode;
   autoOpenSidePanel: boolean;
   showNotifications: boolean;
+  verifyPageEnabled: boolean;
 }
 
 export interface AIPlatformAdapter {

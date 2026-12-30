@@ -1,7 +1,6 @@
 // popup/popup.js - Extension Popup Script
-import { api } from '../shared/api';
+import { api, getErrorMessage, SITE_URL } from '../shared/api';
 import { storage } from '../shared/storage';
-import { VerificationResult } from '../shared/types';
 
 // ─── DOM Elements ───────────────────────────────────────────────────
 const elements = {
@@ -29,6 +28,7 @@ const elements = {
 // ─── State ──────────────────────────────────────────────────────────
 let settings = null;
 let recentVerification = null;
+let currentTab = null; // known up front: the panel only opens during a click
 
 // ─── Constants ──────────────────────────────────────────────────────
 const TRUST_SCORE_CONFIG = (score) => {
@@ -46,6 +46,7 @@ const VERDICT_COLORS = {
 
 // ─── Initialization ─────────────────────────────────────────────────
 async function init() {
+  [currentTab] = await chrome.tabs.query({ active: true, currentWindow: true });
   await loadSettings();
   await loadRecentVerification();
   setupEventListeners();
@@ -116,104 +117,65 @@ async function handleVerify() {
     return;
   }
 
-  setLoading(true);
-  hideError();
+  openPanel();
+  chrome.runtime.sendMessage({ type: 'VERIFY_TEXT', text, mode: elements.verifyMode.value });
+  window.close();
+}
 
-  try {
-    const result = await api.verify({
-      text,
-      mode: elements.verifyMode.value,
-      source_type: 'extension',
-    });
-
-    recentVerification = result;
-    await storage.saveVerification(result);
-    renderRecentVerification();
-    elements.recentSection.style.display = 'block';
-
-    // Open side panel
-    chrome.runtime.sendMessage({ type: 'OPEN_SIDE_PANEL' });
-
-    // Clear input
-    elements.verifyText.value = '';
-    elements.charCount.textContent = '0';
-    elements.verifyBtn.disabled = true;
-
-    showToast('Verification complete!');
-  } catch (error) {
-    showError('Verification failed: ' + getErrorMessage(error));
-  } finally {
-    setLoading(false);
-  }
+function openPanel() {
+  if (currentTab?.id) chrome.sidePanel.open({ tabId: currentTab.id }).catch(() => {});
 }
 
 async function handleVerifySelection() {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab?.id) return;
-
+  if (!currentTab?.id) return;
+  openPanel();
   try {
-    const results = await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
+    const [frame] = await chrome.scripting.executeScript({
+      target: { tabId: currentTab.id },
       func: () => window.getSelection()?.toString() || '',
     });
-
-    const text = results[0]?.result;
-    if (text && text.trim().length >= 20) {
-      window.close(); // Close popup
-      chrome.runtime.sendMessage({
-        type: 'VERIFY_TEXT',
-        text: text.trim(),
-        mode: settings.defaultMode || 'standard',
-      });
-    } else {
-      showError('Please select more text (minimum 20 characters)');
-    }
-  } catch (error) {
-    showError('Could not get selection: ' + getErrorMessage(error));
+    chrome.runtime.sendMessage({ type: 'VERIFY_TEXT', text: frame?.result || '', mode: settings.defaultMode });
+    window.close();
+  } catch {
+    showError('Chrome does not allow reading this page. Paste the text above instead.');
   }
 }
 
-async function handleVerifyPage() {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab?.id) return;
-
+function handleVerifyPage() {
+  if (!currentTab?.id) return;
+  openPanel();
+  chrome.runtime.sendMessage({ type: 'VERIFY_PAGE', tabId: currentTab.id });
   window.close();
-  chrome.runtime.sendMessage({ type: 'VERIFY_PAGE', tabId: tab.id });
 }
 
 function handleOpenSidepanel() {
-  chrome.runtime.sendMessage({ type: 'OPEN_SIDE_PANEL' });
+  openPanel();
   window.close();
 }
 
 function handleOpenDashboard() {
-  const url = (settings?.apiUrl || 'https://api.truthlayer.example.com/api/v1').replace('/api/v1', '');
-  chrome.tabs.create({ url });
+  chrome.tabs.create({ url: SITE_URL });
   window.close();
 }
 
-function handleViewFull() {
+async function handleViewFull() {
+  openPanel();
   if (recentVerification) {
-    chrome.runtime.sendMessage({ type: 'OPEN_SIDE_PANEL' });
-    setTimeout(() => {
-      chrome.runtime.sendMessage({
-        type: 'SHOW_HISTORY_ITEM',
-        id: recentVerification.verification_id,
-      });
-    }, 500);
+    await chrome.storage.session.set({ hh_current: { status: 'complete', result: recentVerification, at: Date.now() } });
   }
   window.close();
 }
 
-function handleOpenSettings(e) {
+async function handleOpenSettings(e) {
   e.preventDefault();
-  chrome.runtime.sendMessage({ type: 'OPEN_SIDE_PANEL', view: 'settings' });
+  openPanel();
+  await chrome.storage.session.set({ hh_current: { status: 'settings', at: Date.now() } });
   window.close();
 }
 
 function handleOpenHelp(e) {
   e.preventDefault();
-  chrome.tabs.create({ url: 'https://truthlayer.example.com/docs' });
+  chrome.tabs.create({ url: 'https://github.com/Sumit884-byte/Hallucination_hunter#readme' });
   window.close();
 }
 
@@ -225,7 +187,8 @@ function renderRecentVerification() {
   }
 
   const result = recentVerification;
-  const config = TRUST_SCORE_CONFIG(result.trust_score ?? 0);
+  const config = result.trust_score == null
+    ? { label: 'Not judged', color: '#6B7280' } : TRUST_SCORE_CONFIG(result.trust_score);
 
   elements.recentCard.innerHTML = `
     <div class="recent-score" style="border-color: ${config.color}40;">
@@ -244,12 +207,6 @@ function renderRecentVerification() {
 }
 
 // ─── Helpers ────────────────────────────────────────────────────────
-function setLoading(loading) {
-  elements.verifyBtn.disabled = loading || elements.verifyText.value.length === 0;
-  elements.btnText.classList.toggle('hidden', loading);
-  elements.btnLoader.classList.toggle('hidden', !loading);
-}
-
 function showError(message) {
   elements.errorMessage.textContent = message;
   elements.errorMessage.classList.remove('hidden');
@@ -257,25 +214,6 @@ function showError(message) {
 
 function hideError() {
   elements.errorMessage.classList.add('hidden');
-}
-
-function showToast(message) {
-  // Create toast in popup
-  const toast = document.createElement('div');
-  toast.className = 'popup-toast';
-  toast.textContent = message;
-  document.body.appendChild(toast);
-
-  setTimeout(() => toast.classList.add('show'), 10);
-  setTimeout(() => {
-    toast.classList.remove('show');
-    setTimeout(() => toast.remove(), 300);
-  }, 2000);
-}
-
-function getErrorMessage(error) {
-  if (error instanceof Error) return error.message;
-  return 'An unexpected error occurred.';
 }
 
 // ─── Start ──────────────────────────────────────────────────────────

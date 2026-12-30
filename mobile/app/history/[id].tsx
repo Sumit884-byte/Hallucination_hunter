@@ -39,7 +39,7 @@ export default function HistoryDetailScreen() {
 
         {/* Trust score */}
         <View style={styles.scoreCard}>
-          <TrustScoreGauge score={result.trust_score ?? 0} size="lg" animate />
+          {result.trust_score != null && <TrustScoreGauge score={result.trust_score} size="lg" animate />}
         </View>
 
         {/* Stats */}

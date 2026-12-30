@@ -99,8 +99,8 @@ function quoteCard(r) {
   const card = el('article', 'result', el('h2', tone, title), el('p', '', r.reason));
   if (r.passage) {
     card.append(el('blockquote', 'passage',
-      r.before ? el('span', 'ctx', '…' + r.before) : null, el('mark', '', r.passage),
-      r.after ? el('span', 'ctx', r.after + '…') : null));
+      r.before ? el('span', 'ctx', '…' + r.before.replace(/^\S*\s/, '')) : null, el('mark', '', r.passage),
+      r.after ? el('span', 'ctx', r.after.replace(/\s\S*$/, '') + '…') : null));
   }
   if (r.changes.length) {
     const list = el('ul', 'changes');

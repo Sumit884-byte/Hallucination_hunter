@@ -24,8 +24,24 @@ def _terms(text: str) -> Set[str]:
     return {w for w in (m.group().casefold() for m in _WORD.finditer(text or "")) if w not in _STOP}
 
 
+# "C. V. Raman", "Dr. Rao", "Rs. 500": a full stop that does not end a sentence.
+_UNFINISHED = re.compile(
+    r"(?:^|[\s(])(?:[A-Z]|Dr|Mr|Mrs|Ms|Prof|St|Rs|No|Nos|vs|v|Jr|Sr|Gen|Col|Lt|Capt|Sgt|Hon|Fig|Art|Sec|cf|approx|e\.g|i\.e)\.$"
+)
+
+
 def split_sentences(text: str) -> List[str]:
-    return [s.strip() for s in _SENTENCE.split(text or "") if s.strip()]
+    sentences: List[str] = []
+    joining = False
+    for piece in (s.strip() for s in _SENTENCE.split(text or "")):
+        if not piece:
+            continue
+        if joining:
+            sentences[-1] += " " + piece
+        else:
+            sentences.append(piece)
+        joining = bool(_UNFINISHED.search(piece))
+    return sentences
 
 
 def best_passages(claim: str, text: str, limit: int = 1500) -> str:

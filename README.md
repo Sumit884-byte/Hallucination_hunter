@@ -57,6 +57,8 @@ python evals/run_claims.py    # claim verdicts, uses your AI and search settings
 
 The quote checker got 78 of 78 generated cases right and passed no altered or invented quotation as exact. The cases are simple changes to public-domain texts, so real misquotations may be harder.
 
+Claim verdicts, measured on 2026-12-31 with a local `gpt-oss` 20B model and Wikipedia only: 18 of 20 right, no wrong verdicts. The two misses were false claims marked "Not enough evidence". The set is small and mostly well-known facts, so this is a smoke test, not real-world accuracy. Gemini has not been measured.
+
 ## More
 
 [Architecture](docs/ARCHITECTURE.md) · [Setup](docs/SETUP.md) · [API contract](docs/api-contract.md) · [Data handling](docs/data-handling.md)
